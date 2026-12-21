@@ -1,4 +1,5 @@
-"""Connect Claude Code, Codex CLI or Pi to a Router gateway."""
+"""Connect Claude Code, Codex CLI, Pi, OpenClaw, Antigravity, Copilot CLI,
+DeepSeek Harness or Cursor CLI to a Router gateway."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 import click
 import yaml
 
+from cli import harness_chat as hch
 from cli import harness_check as hk
 from cli import harness_connect as hc
 from cli import harness_pi as hp
@@ -32,22 +34,34 @@ from cli.terminal import echo, fields, heading, output_width, success, warning
 # The vSR plugin's marketplace: this repository on GitHub.
 VSR_SOURCE = "vllm-project/semantic-router"
 
-# Each harness's name, and the provider whose login it sends a gateway (Pi sends
-# only the key its models.json names).
+# Each harness's name, and the provider whose login it sends a gateway (the others
+# send only the key their settings name).
 HARNESS_LOGINS = {
     "claude-code": ("Claude Code", "anthropic"),
     "codex": ("Codex", "openai"),
     "pi": ("Pi", None),
+    "openclaw": ("OpenClaw", None),
+    "antigravity": ("Antigravity", None),
+    "copilot-cli": ("Copilot CLI", None),
+    "deepseek-harness": ("DeepSeek Harness", None),
+    "cursor": ("Cursor CLI", None),
 }
 
 
-def _options(command, launch_and_vsr: bool = True):
+def _options(command, launch_and_vsr: bool = True, launch: bool | None = None):
     """The options every harness takes; without launch_and_vsr, those only Claude
     Code and Codex take are left out: Pi has no vSR plugin, and no command-line
-    setting that adds a provider for one session."""
+    setting that adds a provider for one session. launch keeps --launch,
+    --worktree and the harness's arguments for a harness without a plugin or a
+    home of its own to name, as Antigravity, which reads its gateway from its
+    environment."""
+    launch = launch_and_vsr if launch is None else launch
 
     def theirs(option):
         return option if launch_and_vsr else None
+
+    def launched(option):
+        return option if launch else None
 
     for option in reversed(
         [
@@ -98,8 +112,8 @@ def _options(command, launch_and_vsr: bool = True):
                 type=click.IntRange(min=1),
                 default=None,
                 help="The smallest context window, in tokens, of the models the gateway"
-                " can pick; by default read from the configuration's model cards. Claude"
-                " Code, Codex and Pi then budget with it instead of a window of their own.",
+                " can pick; by default read from the configuration's model cards. The"
+                " harness then budgets with it instead of a window of its own.",
             ),
             theirs(
                 click.option(
@@ -128,7 +142,7 @@ def _options(command, launch_and_vsr: bool = True):
                 " report each step. Spends a few short model calls on your login or"
                 " key.",
             ),
-            theirs(
+            launched(
                 click.option(
                     "--launch",
                     is_flag=True,
@@ -137,7 +151,7 @@ def _options(command, launch_and_vsr: bool = True):
                     " harness.",
                 )
             ),
-            theirs(
+            launched(
                 click.option(
                     "--worktree",
                     metavar="DIRECTORY|new[:NAME]",
@@ -168,12 +182,16 @@ def _options(command, launch_and_vsr: bool = True):
                 help="A shell command that prints the listener's API key, in place of"
                 " --api-key-env: written as the harness's own key helper (Claude"
                 " Code's apiKeyHelper, the Codex provider's auth command, Pi's"
-                ' "!command" apiKey), which the harness runs itself: Claude Code and'
-                " Codex again every 5 minutes by default, Pi before each request."
+                ' "!command" apiKey, the Antigravity shell file\'s key line), which'
+                " the harness runs itself: Claude Code and Codex again every 5"
+                " minutes by default, Pi before each request, Antigravity's file"
+                " when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND,"
+                " which it runs before each request. OpenClaw and DeepSeek Harness"
+                " take --api-key-env only."
                 " connect itself runs it only when it calls the gateway, and never"
                 " shows or writes what it prints.",
             ),
-            theirs(click.argument("harness_args", nargs=-1, type=click.UNPROCESSED)),
+            launched(click.argument("harness_args", nargs=-1, type=click.UNPROCESSED)),
         ]
     ):
         if option:
@@ -768,8 +786,9 @@ def status(as_json):
     """Show what connect manages for each harness now, and whether it still holds.
 
     Read from the undo records beside Claude Code's settings (user and project),
-    in the Codex home and in Pi's agent directory; the gateway gets one short
-    request per connection.
+    in the Codex home, in Pi's agent directory, beside OpenClaw's configuration
+    in Antigravity's and Copilot CLI's homes and in each DeepSeek Harness
+    profile; the gateway gets one short request per connection.
     """
     env = dict(os.environ)
     cwd = Path.cwd()
@@ -780,6 +799,14 @@ def status(as_json):
         ],
         "codex": [hc.codex_home(env)],
         "pi": [hp.agent_dir(env)],
+        "openclaw": [hch.openclaw_config(env).parent],
+        "antigravity": [hch.agy_home(env)],
+        "copilot-cli": [hch.copilot_home(env)],
+        "cursor": [hch.cursor_home(env)],
+        "deepseek-harness": sorted(
+            p for p in (hch.dsh_home(env) / "profiles").glob("*") if p.is_dir()
+        )
+        or [hch.dsh_home(env) / "profiles"],
     }
     found = []
     for harness, listed in places.items():
@@ -797,6 +824,10 @@ def status(as_json):
         ]
         for entry in entries:
             entry["probe"] = _status_probe(entry, env)
+            if harness in hch.ENV_HARNESSES:
+                # the harness reads its gateway only from the shell it starts
+                # in: every variable the file sets, and the key it names
+                entry["loaded"] = _loaded(hch.ENV_HARNESSES[harness], entry, env)
         found += entries or [
             {
                 "harness": harness,
@@ -853,7 +884,11 @@ def _aligned(rows: list[tuple[str, str]]) -> None:
 
 def _connections(folder: Path, cwd: Path) -> list[dict]:
     try:
-        return hc.connections(folder, cwd) + hp.connections(folder)
+        return (
+            hc.connections(folder, cwd)
+            + hp.connections(folder)
+            + hch.connections(folder)
+        )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise click.ClickException(
             f"cannot read {folder / hc.MANIFEST}: {exc!r}"
@@ -875,11 +910,16 @@ def _status_probe(entry: dict, env: dict[str, str]) -> dict[str, str]:
         }
     # the file of a Codex (profile or shared config.toml) or Pi connection that
     # says where it sends
-    where = {"codex": "config.toml", "pi": "models.json"}.get(harness)
+    # (the Chat Completions harnesses write one file only, under any name)
+    where = {"codex": "config.toml", "pi": "models.json"}.get(
+        harness, "" if harness in rc.CHAT_HEADERS else None
+    )
     moved = [
         item["path"]
         for item in entry["files"]
-        if where and item["path"].endswith(where) and item["state"] != "as written"
+        if where is not None
+        and item["path"].endswith(where)
+        and item["state"] != "as written"
     ]
     if moved:
         return {
@@ -928,6 +968,22 @@ def _status_probe(entry: dict, env: dict[str, str]) -> dict[str, str]:
     return {"state": "ok", "detail": f"model {result.model or 'not reported'}"}
 
 
+def _loaded(spec: hch.EnvHarness, entry: dict, env: dict[str, str]) -> bool:
+    """Whether this shell has the variables the file sets, and the key or key
+    command it names, loaded."""
+    settings = entry.pop("settings")
+    if not settings or any(env.get(k) != v for k, v in settings.items()):
+        return False
+    if entry.get("key_command") and spec.key_command:
+        return env.get(spec.key_command) == entry["key_command"]
+    if entry.get("key_env"):
+        # the key the file read from its variable, which a rotated key is not
+        return bool(env.get(spec.key)) and env[spec.key] == env.get(entry["key_env"])
+    if entry.get("key_command"):
+        return bool(env.get(spec.key))
+    return True
+
+
 def _delegate(model: str | None, session: str | None) -> str:
     """A memory model as status shows it: the session's, written as its name."""
     if not model:
@@ -949,8 +1005,11 @@ def _show_status(entry: dict) -> None:
             if entry.get("profile")
             else "config.toml, its default"
         ),
-        "pi": f"provider {entry.get('provider')}",
-    }[harness]
+        "antigravity": f"shell file {hch.ENV_FILE}",
+        "copilot-cli": f"shell file {hch.ENV_FILE}",
+        "cursor": f"shell file {hch.ENV_FILE}",
+        "deepseek-harness": f"profile {entry.get('profile')}",
+    }.get(harness, f"provider {entry.get('provider')}")
     heading(f"{harness} ({where})")
     window = entry["context_window"]
     # Pi's, with the provider it signed in to
@@ -989,6 +1048,17 @@ def _show_status(entry: dict) -> None:
     for index, item in enumerate(entry.get("overrides") or []):
         label = "overridden here" if index == 0 else ""
         rows.append((label, f"{item['path']} sets {', '.join(item['keys'])}{trusted}"))
+    if "loaded" in entry:
+        rows.append(
+            (
+                "this shell",
+                (
+                    "loaded"
+                    if entry["loaded"]
+                    else f"not loaded: . {entry['files'][0]['path']}"
+                ),
+            )
+        )
     if entry.get("plugins"):
         rows.append(("vSR plugin", ", ".join(entry["plugins"])))
     if delegate := entry.get("delegate"):
@@ -1339,7 +1409,7 @@ def _launch(
         echo(note)
     found = shutil.which(argv[0])
     if found is None:
-        raise click.ClickException(f"{argv[0]} is not on PATH.")
+        raise click.ClickException(f"{hk.missing(argv[0])}.")
     with tempfile.TemporaryDirectory(prefix="vllm-sr-launch-") as private:
         path = Path(private) / "settings.json"
         if settings is not None:

@@ -181,6 +181,20 @@ def pi_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def chat_homes(tmp_path, monkeypatch):
+    """OpenClaw's, Antigravity's, Copilot CLI's, DeepSeek Harness's and Cursor
+    CLI's homes, in the test's own folder: connect status reads them."""
+    monkeypatch.setenv("OPENCLAW_STATE_DIR", str(tmp_path / "openclaw"))
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "copilot"))
+    monkeypatch.setenv("DSH_HOME", str(tmp_path / "dsh"))
+    monkeypatch.delenv("OPENCLAW_CONFIG_PATH", raising=False)
+    chat = importlib.import_module("cli.harness_chat")
+    agy, cursor = tmp_path / "agy", tmp_path / "cursor"
+    monkeypatch.setattr(chat, "agy_home", lambda _env: agy)
+    monkeypatch.setattr(chat, "cursor_home", lambda _env: cursor)
+
+
+@pytest.fixture(autouse=True)
 def router_answers(monkeypatch):
     """A Router answers at every configuration's listener, so connect starts none;
     the tests of starting one say otherwise."""
@@ -3146,7 +3160,7 @@ def test_status_reports_each_connection_and_what_changed_since(
     monkeypatch.delenv("VLLM_SR_API_KEY")
     result = CliRunner().invoke(main, ["connect", "status", "--json"])
     assert result.exit_code == 0, result.output
-    claude, codex, pi = json.loads(result.output)["connections"]
+    claude, codex, pi, *_ = json.loads(result.output)["connections"]
     assert pi["connected"] is False
     assert claude["files"] == [
         {"path": str(settings), "state": "changed", "changed": ["ANTHROPIC_MODEL"]}
@@ -3269,7 +3283,7 @@ def test_status_names_the_project_settings_that_win_in_this_directory(
     assert f"overridden here {toml} sets model, once Codex trusts" in output
     result = CliRunner().invoke(main, ["connect", "status", "--json"])
     assert result.exit_code == 0, result.output
-    claude, codex, _ = json.loads(result.output)["connections"]
+    claude, codex, *_ = json.loads(result.output)["connections"]
     assert claude["overrides"] == [{"path": str(local), "keys": ["ANTHROPIC_MODEL"]}]
     assert codex["overrides"] == [{"path": str(toml), "keys": ["model"]}]
     assert claude["probe"]["state"] == "ok"
@@ -3277,7 +3291,7 @@ def test_status_names_the_project_settings_that_win_in_this_directory(
     # elsewhere the user settings hold
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(main, ["connect", "status", "--json"])
-    claude, codex, _ = json.loads(result.output)["connections"]
+    claude, codex, *_ = json.loads(result.output)["connections"]
     assert claude["overrides"] == codex["overrides"] == []
 
 
@@ -5165,3 +5179,1090 @@ def test_a_branch_git_cannot_count_is_never_offered_for_deletion(tmp_path, monke
     assert found == {"worktree": "removed", "unmerged": None}
     assert hs.describe(found) == "worktree removed, unmerged commits unknown"
     assert hs.cleanup(session, found) == ["push or merge vllm-sr/x before deleting it"]
+
+
+# --- OpenClaw and Antigravity ----------------------------------------------------
+
+hch = importlib.import_module("cli.harness_chat")
+
+# A Router whose entrypoint reaches two models, so protection has a model to keep.
+CHAT_ROUTER = {
+    "version": "v0.5",
+    "listeners": [{"name": "gw", "address": "127.0.0.1", "port": 8899}],
+    "providers": {
+        "models": [
+            {"name": "a", "backend_refs": [{"endpoint": "x:1", "provider": "openai"}]},
+            {"name": "b", "backend_refs": [{"endpoint": "x:1", "provider": "openai"}]},
+        ]
+    },
+    "entrypoints": [{"model_names": ["vllm-sr/auto"], "recipe": "r"}],
+    "recipes": [
+        {
+            "name": "r",
+            "decisions": [
+                {
+                    "name": "d",
+                    "rules": {},
+                    "modelRefs": [{"model": "a"}, {"model": "b"}],
+                    "reliability": {"total_timeout": "0s"},
+                }
+            ],
+        }
+    ],
+}
+
+
+@pytest.fixture
+def chat_ran(tmp_path, monkeypatch):
+    """An openclaw and an agy that answer --version and otherwise
+    record how they were started (arguments, the directory and $PWD, the
+    variables connect sets, the check's file and OpenClaw's configuration),
+    then print $FAKE_OUTPUT and exit with $FAKE_EXIT."""
+    bin_dir = tmp_path / "chat-bin"
+    bin_dir.mkdir()
+    record = tmp_path / "chat-ran.json"
+    for name in ("openclaw", "agy", "copilot", "dsh", "cursor-agent-local"):
+        script = bin_dir / name
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('9.9.9'); sys.exit(0)\n"
+            "config = os.environ.get('OPENCLAW_CONFIG_PATH')\n"
+            "env = {k: v for k, v in os.environ.items() if k.startswith(('AGY_',"
+            " 'OPENCLAW_', 'COPILOT_', 'CURSOR_', 'DSH_', 'XDG_', 'VLLM_SR_'))"
+            " or k in ('HOME', 'PWD', 'VSR_SESSION_ID')}\n"
+            "patch = sys.argv[sys.argv.index('--patch') + 1] if '--patch' in sys.argv else None\n"
+            "json.dump({'args': sys.argv[1:], 'cwd': os.getcwd(), 'env': env,"
+            " 'file': open('vsr-check.txt').read() if os.path.exists('vsr-check.txt') else None,"
+            " 'openclaw': json.load(open(config)) if config and os.path.exists(config) else None,"
+            " 'patch': open(patch).read() if patch else None},"
+            f" open({str(record)!r}, 'w'))\n"
+            "sys.stdout.write(os.environ.get('FAKE_OUTPUT', ''))\n"
+            "sys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n"
+        )
+        script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    return record
+
+
+def _lines(*events):
+    return "".join(json.dumps(e) + "\n" for e in events)
+
+
+def _router_file(tmp_path, doc=None):
+    path = tmp_path / "router.yaml"
+    path.write_text(json.dumps(doc or CHAT_ROUTER))
+    return path
+
+
+# --- OpenClaw ----------------------------------------------------------------------
+
+
+def _openclaw_result(text, tools=("exec",)):
+    return json.dumps(
+        {
+            "payloads": [{"text": text}],
+            "meta": {
+                "agentMeta": {"model": "vllm-sr/auto"},
+                "toolSummary": {"calls": len(tools), "tools": list(tools)},
+                "stopReason": "stop",
+            },
+        },
+        indent=2,
+    )
+
+
+def test_openclaw_provider_refers_to_the_key_and_sends_its_session(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    config = hch.openclaw_config(os.environ)
+    config.parent.mkdir(parents=True)
+    theirs = {"gateway": {"port": 19001}, "agents": {"defaults": {"workspace": "/w"}}}
+    config.write_text(json.dumps(theirs))
+    args = ["connect", "openclaw", "--base-url", url, "--context-window", "65536"]
+    result = CliRunner().invoke(main, [*args, "--yes"])
+    assert result.exit_code == 0, result.output
+    held = json.loads(config.read_text())
+    assert held["models"]["providers"]["vllm-sr"] == {
+        "name": "vLLM Semantic Router",
+        "baseUrl": url + "/v1",
+        "api": "openai-completions",
+        "apiKey": {"source": "env", "provider": "default", "id": "VLLM_SR_API_KEY"},
+        "models": [
+            {
+                "id": "vllm-sr/auto",
+                "name": "vllm-sr/auto",
+                "maxTokens": 32000,
+                # the session in prompt_cache_key, which Router Replay files runs under
+                "compat": {"supportsPromptCacheKey": True},
+                "contextWindow": 65536,
+            }
+        ],
+    }
+    assert held["gateway"] == theirs["gateway"] and held["agents"] == theirs["agents"]
+    assert "sk-secret" not in result.output + config.read_text()
+    assert "openclaw agent --local --model vllm-sr/vllm-sr/auto" in _flat(result.output)
+    assert CliRunner().invoke(main, ["connect", "openclaw", "--undo"]).exit_code == 0
+    assert json.loads(config.read_text()) == theirs
+    # a listener without keys: no Authorization header at all
+    keyless = hch.openclaw_provider(url, "m", None, None, 4096)
+    assert keyless["auth"] == "none" and "apiKey" not in keyless
+    result = CliRunner().invoke(main, [*args, "--key-command", "pass x"])
+    assert result.exit_code == 2 and "--api-key-env, not --key-command" in _flat(
+        result.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("defaults", "meta", "refused"),
+    [
+        (
+            {"modelPolicy": {"allow": ["openai/*"]}},
+            {},
+            "agents.defaults.modelPolicy.allow",
+        ),
+        ({"modelPolicy": {"allow": ["vllm-sr/*"]}}, {}, None),
+        ({"modelPolicy": {"allow": ["vllm-sr/vllm-sr/auto"]}}, {}, None),
+        # before OpenClaw moved to modelPolicy, its model catalog was the allowlist
+        ({"models": {"openai/gpt-5.5": {}}}, {}, "agents.defaults.models"),
+        ({"models": {"openai/gpt-5.5": {}}}, {"modelPolicyAllowlist": True}, None),
+        ({}, {}, None),
+    ],
+)
+def test_openclaw_names_the_allowlist_that_refuses_the_model(
+    tmp_path, defaults, meta, refused
+):
+    config = tmp_path / "openclaw.json"
+    held = {"agents": {"defaults": defaults}, "meta": {"migrations": meta}}
+    config.write_text(json.dumps(held))
+    assert hch.openclaw_refusal(config, "vllm-sr/vllm-sr/auto") == refused
+
+
+def test_openclaw_warns_of_an_allowlist_and_an_agent_s_own_base_url(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    config = hch.openclaw_config(os.environ)
+    agent = config.parent / "agents" / "main" / "agent" / "models.json"
+    agent.parent.mkdir(parents=True)
+    agent.write_text(
+        json.dumps({"providers": {"vllm-sr": {"baseUrl": "http://old/v1"}}})
+    )
+    config.write_text(
+        json.dumps({"agents": {"defaults": {"modelPolicy": {"allow": ["x"]}}}})
+    )
+    result = CliRunner().invoke(
+        main, ["connect", "openclaw", "--base-url", url, "--yes"]
+    )
+    assert result.exit_code == 0, result.output
+    output = _flat(result.output)
+    assert f"{agent} names vllm-sr with another baseUrl" in output
+    assert 'Add "vllm-sr/*" to agents.defaults.modelPolicy.allow' in output
+
+
+def test_check_runs_openclaw_embedded_in_a_state_directory_of_its_own(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    monkeypatch.setenv("FAKE_OUTPUT", _openclaw_result(TOKEN))
+    args = ["connect", "openclaw", "--base-url", url, "--check", "--yes"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    output = _flat(result.output)
+    assert "Login ok the gateway answered, as vllm-sr/auto" in output
+    assert "Tool round trip ok ran cat vsr-check.txt" in output
+    run = json.loads(chat_ran.read_text())
+    assert run["args"][:5] == [
+        "agent",
+        "--local",
+        "--json",
+        "--model",
+        "vllm-sr/vllm-sr/auto",
+    ]
+    # never your state directory, so the turn joins none of your sessions
+    assert run["env"]["OPENCLAW_STATE_DIR"] != os.environ["OPENCLAW_STATE_DIR"]
+    checked = run["openclaw"]
+    assert checked["agents"]["defaults"]["workspace"] == run["cwd"]
+    assert checked["models"]["providers"]["vllm-sr"]["headers"] == {
+        "x-vsr-probe": "connect"
+    }
+    assert run["file"] == TOKEN + "\n"
+
+    # an answer without the file's token: the command did not run
+    monkeypatch.setenv("FAKE_OUTPUT", _openclaw_result("I cannot run commands", ()))
+    result = CliRunner().invoke(main, [*args[:-1], "--dry-run"])
+    assert result.exit_code == 1
+    assert "the model answered without running cat vsr-check.txt" in _flat(
+        result.output
+    )
+    # OpenClaw's own refusal is the login's and the exit's
+    refused = {
+        "ok": False,
+        "error": {"message": "The model provider rejected your API key."},
+    }
+    monkeypatch.setenv("FAKE_OUTPUT", json.dumps(refused, indent=2))
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    result = CliRunner().invoke(main, [*args[:-1], "--dry-run"])
+    output = _flat(result.output)
+    assert "Login failed The model provider rejected your API key." in output
+    assert "Exit failed openclaw exited with status 1 and reported a failure" in output
+
+
+# --- Antigravity -------------------------------------------------------------------
+
+AGY_OK = _lines(
+    {"event": "init", "init": {"model": "vllm-sr/auto"}},
+    {
+        "event": "step_update",
+        "step_update": {"step_type": "agent_response", "state": "DONE"},
+    },
+    {
+        "event": "step_update",
+        "step_update": {
+            "step_type": "tool",
+            "tool_name": "run_command",
+            "state": "DONE",
+            "tool_info": {
+                "parameters": {"CommandLine": "cat vsr-check.txt"},
+                "output": f"Command output:\n{TOKEN}\n",
+            },
+        },
+    },
+    {"event": "result", "result": {"status": "SUCCESS", "response": TOKEN}},
+)
+
+
+@pytest.mark.parametrize(
+    ("key_env", "command", "line"),
+    [
+        (
+            "VLLM_SR_API_KEY",
+            None,
+            'AGY_LLM_GATEWAY_API_KEY="${VLLM_SR_API_KEY}"',
+        ),
+        (None, "pass show gw", 'AGY_LLM_GATEWAY_API_KEY="$('),
+        # agy needs the variable even where the listener takes no key
+        (None, None, "export AGY_LLM_GATEWAY_API_KEY=vllm-sr-no-key"),
+    ],
+)
+def test_agy_shell_file_reads_the_key_when_loaded(key_env, command, line):
+    text = hch.env_text(
+        hch.AGY, hch.agy_settings("http://gw:8899/", "vllm-sr/auto"), key_env, command
+    )
+    assert line in text.splitlines()
+    assert any(
+        line.startswith("export AGY_LLM_GATEWAY_API_KEY") for line in text.splitlines()
+    )
+    # the diff shows where the key comes from, never a key
+    assert hc.hide_secrets(text) == text
+    assert "export AGY_LLM_GATEWAY_URL=http://gw:8899" in text  # agy adds /v1 itself
+    for tier in ("PRO", "FLASH", "FLASH_LITE"):
+        assert f"export AGY_LLM_GATEWAY_TIER_{tier}=vllm-sr/auto" in text
+    assert "AGY_LLM_GATEWAY_MODELS" not in text
+
+
+def test_cli_connects_agy_and_status_says_whether_this_shell_loaded_it(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    monkeypatch.delenv("AGY_LLM_GATEWAY_URL", raising=False)
+    # agy is the CLI's own name, and the same command
+    result = CliRunner().invoke(main, ["connect", "agy", "--base-url", url, "--yes"])
+    assert result.exit_code == 0, result.output
+    path = hch.agy_home(os.environ) / hch.ENV_FILE
+    assert "sk-secret" not in result.output + path.read_text()
+    assert f"run . {path} there" in _flat(result.output)
+
+    def status():
+        result = CliRunner().invoke(main, ["connect", "status", "--json"])
+        return next(
+            e
+            for e in json.loads(result.output)["connections"]
+            if e["harness"] == "antigravity"
+        )
+
+    entry = status()
+    assert (entry["gateway"], entry["model"], entry["key_env"]) == (
+        url,
+        "vllm-sr/auto",
+        "VLLM_SR_API_KEY",
+    )
+    assert entry["loaded"] is False and entry["probe"]["state"] == "ok"
+    # loaded means every variable the file sets, and a key, not the URL alone
+    monkeypatch.setenv("AGY_LLM_GATEWAY_URL", url)
+    assert status()["loaded"] is False
+    for name, value in hch.agy_settings(url, "vllm-sr/auto").items():
+        monkeypatch.setenv(name, value)
+    assert status()["loaded"] is False
+    monkeypatch.setenv("AGY_LLM_GATEWAY_API_KEY", "sk-secret")
+    assert status()["loaded"] is True
+    result = CliRunner().invoke(main, ["connect", "status"])
+    assert "this shell loaded" in _flat(result.output)
+
+    assert CliRunner().invoke(main, ["connect", "antigravity", "--undo"]).exit_code == 0
+    assert not path.exists()
+    result = CliRunner().invoke(
+        main, ["connect", "antigravity", "--base-url", url, "--context-window", "9"]
+    )
+    assert result.exit_code == 2 and "takes no --context-window" in _flat(result.output)
+
+
+def test_agy_launch_sets_its_variables_for_one_session_only(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    args = ["connect", "antigravity", "--base-url", url, "--launch", "--", "-p", "hi"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    run = json.loads(chat_ran.read_text())
+    assert run["args"] == ["--model", "vllm-sr/auto", "-p", "hi"]
+    env = run["env"]
+    assert env["AGY_LLM_GATEWAY_URL"] == url
+    assert env["AGY_LLM_GATEWAY_API_KEY"] == "sk-secret"  # agy's own environment
+    assert env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"] == "openai"
+    session = json.loads(env["AGY_LLM_GATEWAY_HEADERS"])["x-vsr-session-id"]
+    assert env["VSR_SESSION_ID"] == session
+    assert "sk-secret" not in result.output
+    assert not (hch.agy_home(os.environ) / hch.ENV_FILE).exists()
+
+
+def test_check_runs_agy_with_the_command_allowed_in_a_home_of_its_own(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    secret = tmp_path / "key"
+    secret.write_text("sk-from-file\n")
+    monkeypatch.delenv("VLLM_SR_API_KEY", raising=False)
+    monkeypatch.setenv("FAKE_OUTPUT", AGY_OK)
+    args = ["connect", "agy", "--base-url", url, "--key-command", f"cat {secret}"]
+    result = CliRunner().invoke(main, [*args, "--check", "--yes"])
+    assert result.exit_code == 0, result.output
+    output = _flat(result.output)
+    assert "Tool round trip ok ran cat vsr-check.txt" in output
+    run = json.loads(chat_ran.read_text())
+    allowed = json.loads(run["args"][run["args"].index("--settings") + 1])
+    assert allowed == {"permissions": {"allow": ["command(cat vsr-check.txt)"]}}
+    assert {"--no-server", "stream-json"} <= set(run["args"])
+    # the key itself in agy's environment, never in the file or the output
+    assert run["env"]["AGY_LLM_GATEWAY_API_KEY"] == "sk-from-file"
+    assert json.loads(run["env"]["AGY_LLM_GATEWAY_HEADERS"]) == {
+        "x-vsr-probe": "connect"
+    }
+    assert run["env"]["HOME"] != str(Path.home())
+    # a harness that works in $PWD finds the check's file there
+    assert run["env"]["PWD"] == run["cwd"]
+    path = hch.agy_home(os.environ) / hch.ENV_FILE
+    assert "sk-from-file" not in result.output + path.read_text()
+    entry = hch.connections(path.parent)[0]
+    assert (entry["login"], entry["key_command"]) == ("key command", f"cat {secret}")
+
+    failed = {
+        "event": "result",
+        "result": {"status": "ERROR", "error": "401 sk-from-file"},
+    }
+    monkeypatch.setenv("FAKE_OUTPUT", _lines(failed))
+    monkeypatch.setenv("FAKE_EXIT", "3")
+    result = CliRunner().invoke(main, [*args, "--check", "--dry-run"])
+    assert result.exit_code == 1
+    output = _flat(result.output)
+    assert "Login failed 401 <hidden>" in output
+    assert "agy exited with status 3 and reported a failure: 401 <hidden>" in output
+
+
+# --- what each needs from the Router -----------------------------------------------
+
+
+def _needs(harness, router):
+    return [f.need for f in rc.check_router_config(router, harness, "vllm-sr/auto")]
+
+
+def _protected(**identity):
+    learning = {
+        "enabled": True,
+        "adaptation": {"enabled": False},
+        "protection": {"enabled": True, "scope": "session", "identity": identity},
+    }
+    return {
+        **CHAT_ROUTER,
+        "global": {
+            "router": {
+                "learning": learning,
+                "allow_lossy_translation": ["reasoning.signature"],
+                "fallback": {
+                    "enabled": True,
+                    "total_timeout": "1200s",
+                    "per_attempt_timeout": "1200s",
+                },
+            }
+        },
+    }
+
+
+def test_router_check_asks_each_harness_for_how_its_session_is_kept():
+    # Antigravity names its conversation in its prompt and OpenClaw its session
+    # in prompt_cache_key; Copilot CLI sends a session header the Router does
+    # not read, so it is kept only on how its conversation starts
+    assert _needs("antigravity", _protected()) == []
+    assert _needs("openclaw", _protected()) == []
+    assert _needs("copilot-cli", _protected()) == [rc.SYNTHESIZE_NEED]
+    assert _needs("copilot-cli", _protected(synthesize="conversation_start")) == []
+    # an entrypoint with one model has no model to keep
+    single = _protected()
+    single["recipes"] = [
+        {
+            "name": "r",
+            "decisions": [
+                {
+                    "name": "d",
+                    "rules": {},
+                    "modelRefs": [{"model": "a"}],
+                    "reliability": {"total_timeout": "0s"},
+                }
+            ],
+        }
+    ]
+    assert rc.SYNTHESIZE_NEED not in _needs("copilot-cli", single)
+    # the probe speaks Chat Completions for all three
+    for harness in ("openclaw", "antigravity"):
+        path, _, body = rc._probe_request(harness, "m")
+        assert path == "/v1/chat/completions" and body["tools"][0]["type"] == "function"
+
+
+def test_none_of_them_writes_for_a_gateway_that_takes_each_caller_s_login(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    doc = json.loads(json.dumps(CHAT_ROUTER))
+    for model in doc["providers"]["models"]:
+        model["backend_refs"] = [
+            {"provider": "anthropic", "auth": {"credential": "caller"}}
+        ]
+    config = _router_file(tmp_path, doc)
+    for harness in ("openclaw", "antigravity"):
+        args = ["connect", harness, "--config", str(config), "--base-url", url, "--yes"]
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 1, result.output
+        assert "sends a gateway key, never a login" in _flat(result.output)
+    assert not hch.openclaw_config(os.environ).exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "key", "failed"),
+    [
+        ("echo sk-a # rotated weekly", "sk-a", False),
+        ("printf sk-b\necho >&2", "sk-b", False),
+        ("false", "", True),
+    ],
+)
+def test_agy_key_command_keeps_its_comment_and_says_when_it_fails(
+    tmp_path, command, key, failed
+):
+    text = hch.env_text(
+        hch.AGY, hch.agy_settings("http://gw:8899", "vllm-sr/auto"), None, command
+    )
+    # status reads the command back whole, and runs nothing else
+    assert hch.env_written(hch.AGY, text)["key_command"] == command
+    env_file = tmp_path / "vllm-sr.env"
+    env_file.write_text(text)
+    loaded = subprocess.run(
+        ["bash", "-c", f'. {env_file}; printf "%s" "$AGY_LLM_GATEWAY_API_KEY"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert loaded.stdout == key
+    assert ("the key command failed" in loaded.stderr) is failed
+
+
+def test_a_key_written_into_a_shell_file_is_hidden_from_the_diff():
+    text = "export AGY_LLM_GATEWAY_API_KEY=sk-literal\nexport OTHER=1\n"
+    shown = hc.hide_secrets(text)
+    assert "sk-literal" not in shown and "export OTHER=1" in shown
+
+
+def test_status_sends_no_key_once_a_custom_openclaw_file_points_elsewhere(
+    tmp_path, gateway, monkeypatch
+):
+    url, seen, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    config = tmp_path / "custom-name.json"
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(config))
+    args = ["connect", "openclaw", "--base-url", url, "--yes"]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    held = json.loads(config.read_text())
+    held["models"]["providers"]["vllm-sr"]["baseUrl"] = "http://elsewhere/v1"
+    config.write_text(json.dumps(held))
+    asked = len(seen)
+    result = CliRunner().invoke(main, ["connect", "status", "--json"])
+    (entry,) = [
+        e
+        for e in json.loads(result.output)["connections"]
+        if e["harness"] == "openclaw"
+    ]
+    # the key now goes to another gateway, so none is sent to the recorded one
+    assert entry["probe"]["state"] == "not probed"
+    assert len(seen) == asked
+
+
+# --- Copilot CLI and DeepSeek Harness ----------------------------------------------
+
+COPILOT_OK = _lines(
+    {"type": "session.start", "data": {"sessionId": "s1"}},
+    {"type": "assistant.message", "data": {"content": "", "toolRequests": [{}]}},
+    {
+        "type": "tool.execution_start",
+        "data": {
+            "toolCallId": "t1",
+            "toolName": "bash",
+            "arguments": {"command": "cat vsr-check.txt"},
+        },
+    },
+    {
+        "type": "tool.execution_complete",
+        "data": {
+            "toolCallId": "t1",
+            "success": True,
+            "result": {"content": TOKEN + "\n"},
+        },
+    },
+    {"type": "assistant.message", "data": {"content": TOKEN}},
+    {"type": "result"},
+)
+# cursor-agent-local 2026.12.15 -p --output-format stream-json, trimmed
+CURSOR_OK = _lines(
+    {"type": "system", "subtype": "init", "model": "vllm-sr/auto"},
+    {
+        "type": "tool_call",
+        "subtype": "started",
+        "tool_call": {"shellToolCall": {"args": {"command": "cat vsr-check.txt"}}},
+    },
+    {
+        "type": "tool_call",
+        "subtype": "completed",
+        "tool_call": {
+            "shellToolCall": {
+                "args": {"command": "cat vsr-check.txt"},
+                "result": {
+                    "success": {
+                        "command": "cat vsr-check.txt",
+                        "exitCode": 0,
+                        "stdout": TOKEN + "\n",
+                    },
+                    "isBackground": False,
+                },
+            }
+        },
+    },
+    {"type": "assistant", "message": {"content": [{"type": "text", "text": TOKEN}]}},
+    {"type": "result", "subtype": "success", "is_error": False, "result": TOKEN},
+)
+DSH_OK = _lines(
+    {"type": "session", "sessionId": "session-1"},
+    {
+        "type": "tool_call",
+        "callId": "c1",
+        "tool": "bash",
+        "input": {"command": "cat vsr-check.txt"},
+    },
+    {"type": "tool_result", "callId": "c1", "status": "completed", "result": TOKEN},
+    {"type": "text", "text": TOKEN},
+    {"type": "final", "reason": {"kind": "completed"}, "text": TOKEN},
+)
+
+
+def test_copilot_file_sets_its_byok_provider_and_limits(tmp_path, gateway, monkeypatch):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    args = ["connect", "copilot", "--base-url", url, "--context-window", "40960"]
+    result = CliRunner().invoke(main, [*args, "--yes"])
+    assert result.exit_code == 0, result.output
+    path = hch.copilot_home(os.environ) / hch.ENV_FILE
+    lines = path.read_text().splitlines()
+    for line in (
+        f"export COPILOT_PROVIDER_BASE_URL={url}/v1",
+        "export COPILOT_PROVIDER_TYPE=openai",
+        "export COPILOT_PROVIDER_WIRE_API=completions",
+        "export COPILOT_MODEL=vllm-sr/auto",
+        # a quarter of the window for output, the rest for Copilot CLI's prompt,
+        # whose system prompt and tools alone take about 14,000 tokens
+        "export COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=10240",
+        "export COPILOT_PROVIDER_MAX_PROMPT_TOKENS=30720",
+        'COPILOT_PROVIDER_API_KEY="${VLLM_SR_API_KEY}"',
+    ):
+        assert line in lines, line
+    # the diff shows the limits and where the key comes from, never a key
+    assert "10240" in result.output and "<hidden>" not in result.output
+    assert "sk-secret" not in result.output + path.read_text()
+    # Copilot CLI runs a key command itself, before each request
+    text = hch.env_text(hch.COPILOT, {}, None, "pass show gw # weekly")
+    assert "export COPILOT_PROVIDER_API_KEY_COMMAND='pass show gw # weekly'" in text
+    assert hch.env_written(hch.COPILOT, text)["key_command"] == "pass show gw # weekly"
+    # a listener without keys: no key variable at all
+    keyless = hch.env_text(hch.COPILOT, {}, None, None)
+    assert "COPILOT_PROVIDER_API_KEY=" not in keyless
+
+
+def test_check_runs_copilot_with_the_command_allowed_in_a_home_of_its_own(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    monkeypatch.setenv("FAKE_OUTPUT", COPILOT_OK)
+    args = ["connect", "copilot-cli", "--base-url", url, "--check", "--yes"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert "Tool round trip ok ran cat vsr-check.txt" in _flat(result.output)
+    run = json.loads(chat_ran.read_text())
+    assert (
+        run["args"][run["args"].index("--allow-tool") + 1] == "shell(cat vsr-check.txt)"
+    )
+    assert {"--no-custom-instructions", "--no-ask-user", "json"} <= set(run["args"])
+    env = run["env"]
+    assert env["COPILOT_PROVIDER_BASE_URL"] == url + "/v1"
+    assert env["COPILOT_PROVIDER_API_KEY"] == "sk-secret"
+    assert env["COPILOT_PROVIDER_HEADERS"] == "x-vsr-probe: connect"
+    # its own home for the session, and your $HOME for a key command to read
+    assert env["COPILOT_HOME"] != os.environ["COPILOT_HOME"]
+    assert env["HOME"] == os.environ["HOME"]
+    assert "sk-secret" not in result.output
+
+    failed = {"type": "session.error", "data": {"message": "HTTP 401 sk-secret"}}
+    monkeypatch.setenv("FAKE_OUTPUT", _lines(failed))
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    result = CliRunner().invoke(main, [*args[:-1], "--dry-run"])
+    assert result.exit_code == 1
+    output = _flat(result.output)
+    assert "Login failed HTTP 401 <hidden>" in output
+    assert "copilot exited with status 1 and reported a failure" in output
+
+
+def test_copilot_launch_sends_the_session_in_its_provider_headers(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VLLM_SR_API_KEY", raising=False)
+    args = ["connect", "copilot-cli", "--base-url", url, "--launch", "--", "-p", "hi"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    run = json.loads(chat_ran.read_text())
+    assert run["args"] == ["--model", "vllm-sr/auto", "-p", "hi"]
+    session = run["env"]["VSR_SESSION_ID"]
+    assert run["env"]["COPILOT_PROVIDER_HEADERS"] == f"x-vsr-session-id: {session}"
+    assert "COPILOT_PROVIDER_API_KEY" not in run["env"]
+    assert not (hch.copilot_home(os.environ) / hch.ENV_FILE).exists()
+
+
+def test_cursor_file_sets_its_authless_local_agent(tmp_path, gateway, monkeypatch):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    result = CliRunner().invoke(main, ["connect", "cursor", "--base-url", url, "--yes"])
+    assert result.exit_code == 0, result.output
+    path = hch.cursor_home(os.environ) / hch.ENV_FILE
+    lines = path.read_text().splitlines()
+    for line in (
+        f"export CURSOR_LOCAL_AGENT_BASE_URL={url}/v1",
+        "export CURSOR_MODEL=vllm-sr/auto",
+        "export CURSOR_ENABLE_AUTHLESS=1",
+        'CURSOR_LOCAL_AGENT_API_KEY="${VLLM_SR_API_KEY}"',
+    ):
+        assert line in lines, line
+    assert "sk-secret" not in result.output + path.read_text()
+    status = CliRunner().invoke(main, ["connect", "status"])
+    assert "cursor (shell file vllm-sr.env)" in status.output
+    # Cursor CLI has no setting for the window
+    wide = CliRunner().invoke(
+        main, ["connect", "cursor", "--base-url", url, "--context-window", "9"]
+    )
+    assert wide.exit_code == 2 and "no --context-window" in _flat(wide.output)
+    undo = CliRunner().invoke(main, ["connect", "cursor", "--undo", "--yes"])
+    assert undo.exit_code == 0, undo.output
+    assert not path.exists()
+
+
+def test_check_runs_cursor_in_a_home_of_its_own(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    monkeypatch.setenv("FAKE_OUTPUT", CURSOR_OK)
+    args = ["connect", "cursor", "--base-url", url, "--check", "--yes"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert "Tool round trip ok ran cat vsr-check.txt" in _flat(result.output)
+    run = json.loads(chat_ran.read_text())
+    assert {"--force", "--trust", "stream-json"} <= set(run["args"])
+    assert run["args"][run["args"].index("--model") + 1] == "vllm-sr/auto"
+    env = run["env"]
+    assert env["CURSOR_LOCAL_AGENT_BASE_URL"] == url + "/v1"
+    assert env["CURSOR_LOCAL_AGENT_API_KEY"] == "sk-secret"
+    assert env["CURSOR_LOCAL_AGENT_HEADERS"] == "x-vsr-probe: connect"
+    assert env["CURSOR_ENABLE_AUTHLESS"] == "1"
+    assert env["HOME"] != os.environ["HOME"]
+    assert "sk-secret" not in result.output
+
+    failed = {"type": "result", "subtype": "error", "is_error": True, "result": "401"}
+    monkeypatch.setenv("FAKE_OUTPUT", _lines(failed))
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    result = CliRunner().invoke(main, [*args[:-1], "--dry-run"])
+    assert result.exit_code == 1
+    assert "Login failed 401" in _flat(result.output)
+
+
+def test_a_folder_connect_creates_is_its_owners_only(tmp_path, gateway, monkeypatch):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    old = os.umask(0o002)
+    try:
+        result = CliRunner().invoke(
+            main, ["connect", "openclaw", "--base-url", url, "--yes"]
+        )
+    finally:
+        os.umask(old)
+    assert result.exit_code == 0, result.output
+    state = Path(os.environ["OPENCLAW_STATE_DIR"])
+    assert stat.S_IMODE(state.stat().st_mode) == 0o700
+
+
+def test_a_missing_cursor_cli_says_where_to_get_it(tmp_path, gateway, monkeypatch):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    for extra in (["--check", "--yes"], ["--launch"]):
+        result = CliRunner().invoke(
+            main, ["connect", "cursor", "--base-url", url, *extra]
+        )
+        assert result.exit_code == 1
+        assert "agent-harness#cursor-cli" in _flat(result.output), result.output
+
+
+def test_cursor_launch_sends_the_session_in_its_headers(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VLLM_SR_API_KEY", raising=False)
+    args = ["connect", "cursor", "--base-url", url, "--launch", "--", "-p", "hi"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    run = json.loads(chat_ran.read_text())
+    assert run["args"] == ["--model", "vllm-sr/auto", "-p", "hi"]
+    session = run["env"]["VSR_SESSION_ID"]
+    assert run["env"]["CURSOR_LOCAL_AGENT_HEADERS"] == f"x-vsr-session-id: {session}"
+    assert run["env"]["CURSOR_ENABLE_AUTHLESS"] == "1"
+    assert not (hch.cursor_home(os.environ) / hch.ENV_FILE).exists()
+
+
+def test_dsh_start_command_sets_the_key_a_keyless_listener_needs(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    (hch.dsh_home(os.environ) / "profiles" / "web").mkdir(parents=True)
+    args = ["connect", "dsh", "--base-url", url, "--yes"]
+    monkeypatch.delenv("VLLM_SR_API_KEY", raising=False)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    # dsh refuses a provider whose apiKeyEnv is unset, so the line to copy sets it
+    assert f"Start it with: VLLM_SR_API_KEY={hc.NO_KEY} dsh web." in _flat(
+        result.output
+    )
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    result = CliRunner().invoke(main, args)
+    assert "Start it with: dsh web." in _flat(result.output)
+
+
+def test_dsh_adds_its_entries_to_the_profile_and_undo_gives_the_file_back(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    profile = hch.dsh_home(os.environ) / "profiles" / "web"
+    args = ["connect", "dsh", "--base-url", url, "--context-window", "40960", "--yes"]
+    result = CliRunner().invoke(main, args)
+    # dsh sets a profile up the first time it starts
+    assert result.exit_code == 1 and "start it once with dsh web" in _flat(
+        result.output
+    )
+    profile.mkdir(parents=True)
+    theirs = (
+        "# Your patch layer for this dsh profile\n"
+        "- id: tool-shell\n"
+        "  config:\n"
+        "    root: !!js dshHomePath('shell')\n"
+    )
+    (profile / hch.DSH_PATCH).write_text(theirs)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    text = (profile / hch.DSH_PATCH).read_text()
+    # their entry, comment and !!js expression stay as they were
+    assert text.startswith(theirs)
+    provider, default = yaml.safe_load(text[len(theirs) :])
+    assert provider["config"]["providers"]["vllm-sr"] == {
+        "displayName": "vLLM Semantic Router",
+        "api": "openai-completions",
+        "baseURL": url + "/v1",
+        "apiKeyEnv": "VLLM_SR_API_KEY",
+        # dsh sends its session in prompt_cache_key only with this set
+        "compat": {"promptCacheKeyMode": "enabled"},
+        "models": [{"id": "vllm-sr/auto", "contextWindow": 40960, "maxTokens": 10240}],
+    }
+    assert default == {
+        "id": "agent-default-model",
+        "config": {"provider": "vllm-sr", "model": "vllm-sr/auto"},
+    }
+    assert "sk-secret" not in result.output + text
+    assert "apiKeyEnv: VLLM_SR_API_KEY" in result.output
+    # a second run replaces what the first wrote instead of adding a second entry
+    assert CliRunner().invoke(main, args).exit_code == 0
+    assert (profile / hch.DSH_PATCH).read_text().count("id: llm-pi-ai") == 1
+    result = CliRunner().invoke(main, ["connect", "status", "--json"])
+    (entry,) = [
+        e
+        for e in json.loads(result.output)["connections"]
+        if e["harness"] == "deepseek-harness"
+    ]
+    assert (entry["profile"], entry["model"], entry["key_env"]) == (
+        "web",
+        "vllm-sr/auto",
+        "VLLM_SR_API_KEY",
+    )
+    assert CliRunner().invoke(main, ["connect", "dsh", "--undo"]).exit_code == 0
+    assert (profile / hch.DSH_PATCH).read_text() == theirs
+
+    # an entry of theirs for the provider would be replaced whole: refused
+    mine = "- id: llm-pi-ai\n  config:\n    providers: {ollama: {api: x}}\n"
+    (profile / hch.DSH_PATCH).write_text(mine)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 1
+    assert "has an entry of yours for llm-pi-ai" in _flat(result.output)
+    assert (profile / hch.DSH_PATCH).read_text() == mine
+
+
+def test_check_runs_dsh_headless_from_an_overlay_in_a_home_of_its_own(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VLLM_SR_API_KEY", raising=False)
+    monkeypatch.setenv("FAKE_OUTPUT", DSH_OK)
+    (hch.dsh_home(os.environ) / "profiles" / "web").mkdir(parents=True)
+    args = ["connect", "deepseek-harness", "--base-url", url, "--check"]
+    result = CliRunner().invoke(main, [*args, "--yes"])
+    assert result.exit_code == 0, result.output
+    output = _flat(result.output)
+    assert "Tool round trip ok ran cat vsr-check.txt" in output
+    # dsh refuses a provider without a key, so the variable must be set
+    assert "export VLLM_SR_API_KEY=vllm-sr-no-key" in output
+    run = json.loads(chat_ran.read_text())
+    assert run["args"][:4] == ["--profile", "headless", "--patch", run["args"][3]]
+    overlay = yaml.safe_load(run["patch"])
+    assert overlay[0]["config"]["providers"]["vllm-sr"]["headers"] == {
+        "x-vsr-probe": "connect"
+    }
+    assert run["env"]["VLLM_SR_API_KEY"] == hc.NO_KEY
+    assert run["env"]["DSH_HOME"] != os.environ["DSH_HOME"]
+
+    failed = {
+        "type": "final",
+        "reason": {"kind": "error", "error": {"message": "401: invalid API key"}},
+    }
+    monkeypatch.setenv("FAKE_OUTPUT", _lines(failed))
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    result = CliRunner().invoke(main, [*args, "--dry-run"])
+    assert result.exit_code == 1
+    output = _flat(result.output)
+    assert "Login failed 401: invalid API key" in output
+    assert "dsh exited with status 1 and reported a failure: 401" in output
+
+
+def test_router_check_asks_for_what_agy_copilot_and_dsh_need():
+    # agy asks for 65,535 output tokens, which a 40,960-token window cannot hold
+    small = _protected()
+    for model in small["providers"]["models"]:
+        model["context_window_size"] = 40960
+    (finding,) = [
+        f
+        for f in rc.check_router_config(small, "antigravity", "vllm-sr/auto")
+        if "output limit" in f.need
+    ]
+    assert "max_tokens_limit: 20480" in finding.snippet
+    capped = json.loads(json.dumps(small))
+    capped["recipes"][0]["decisions"][0]["plugins"] = [
+        {"type": "request_params", "configuration": {"max_tokens_limit": 20480}}
+    ]
+    assert _needs("antigravity", capped) == []
+    # DeepSeek Harness names its session in prompt_cache_key, with the compat
+    # connect writes; the Router reads no session Cursor CLI sends
+    assert _needs("deepseek-harness", _protected()) == []
+    assert _needs("cursor", _protected()) == [rc.SYNTHESIZE_NEED]
+
+
+def test_a_key_shows_only_in_the_forms_connect_writes_it():
+    shown = hc.hide_secrets(
+        "apiKey: 12345678\n"
+        "export COPILOT_PROVIDER_API_KEY=$secret\n"
+        "export COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=10240\n"
+        'AGY_LLM_GATEWAY_API_KEY="${VLLM_SR_API_KEY}"\n'
+        "apiKeyEnv: VLLM_SR_API_KEY\n"
+    )
+    assert "12345678" not in shown and "$secret" not in shown
+    assert "MAX_OUTPUT_TOKENS=10240" in shown
+    assert '"${VLLM_SR_API_KEY}"' in shown and "apiKeyEnv: VLLM_SR_API_KEY" in shown
+
+
+def test_env_files_clear_a_key_an_earlier_file_left(tmp_path):
+    text = hch.env_text(hch.COPILOT, {"COPILOT_MODEL": "m"}, None, None)
+    script = tmp_path / "vllm-sr.env"
+    script.write_text(text)
+    loaded = subprocess.run(
+        ["bash", "-c", f". {script}; env | grep ^COPILOT_PROVIDER_API_KEY || true"],
+        env={"PATH": "/usr/bin:/bin", "COPILOT_PROVIDER_API_KEY": "sk-old"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert loaded.stdout == ""
+    # a key command on several lines reads back whole
+    command = "cd /tmp\ncat key"
+    text = hch.env_text(hch.COPILOT, {"COPILOT_MODEL": "m"}, None, command)
+    assert hch.env_written(hch.COPILOT, text)["key_command"] == command
+
+
+def test_copilot_launch_leaves_out_a_key_this_shell_holds(
+    tmp_path, gateway, chat_ran, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VLLM_SR_API_KEY", raising=False)
+    monkeypatch.setenv("COPILOT_PROVIDER_API_KEY", "sk-for-another-gateway")
+    args = ["connect", "copilot-cli", "--base-url", url, "--launch"]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    assert "COPILOT_PROVIDER_API_KEY" not in json.loads(chat_ran.read_text())["env"]
+
+
+@pytest.mark.parametrize(
+    ("theirs", "kept"),
+    [
+        ("[] # local\n", ""),
+        ("# only a comment, no newline", "# only a comment, no newline\n"),
+    ],
+)
+def test_dsh_patch_list_reads_back_with_the_entries(theirs, kept):
+    entries = hch.dsh_entries("http://gw", "m", "K", None, 100)
+    text = hch.dsh_patch_text(theirs, entries)
+    assert text.startswith(kept)
+    assert hch.dsh_patch_ids(text) == ["llm-pi-ai", "agent-default-model"]
+
+
+def test_dsh_refuses_a_list_it_cannot_add_to_and_keeps_later_edits(
+    tmp_path, gateway, monkeypatch
+):
+    url, _, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    profile = hch.dsh_home(os.environ) / "profiles" / "web"
+    profile.mkdir(parents=True)
+    flow = "[{id: tool-shell}]\n"
+    (profile / hch.DSH_PATCH).write_text(flow)
+    args = ["connect", "dsh", "--base-url", url, "--yes"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 1 and "add these entries yourself" in _flat(
+        result.output
+    )
+    assert (profile / hch.DSH_PATCH).read_text() == flow
+    # their entries, written after connect's were taken out, survive a re-run
+    (profile / hch.DSH_PATCH).write_text("[]\n")
+    assert CliRunner().invoke(main, args).exit_code == 0
+    mine = "- id: tool-shell\n  config: {root: /x}\n"
+    (profile / hch.DSH_PATCH).write_text(mine)
+    assert CliRunner().invoke(main, args).exit_code == 0
+    assert (profile / hch.DSH_PATCH).read_text().startswith(mine)
+
+
+def test_status_counts_a_line_added_to_a_shell_file_as_a_change(
+    tmp_path, gateway, monkeypatch
+):
+    url, seen, _ = gateway
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VLLM_SR_API_KEY", "sk-secret")
+    args = ["connect", "copilot-cli", "--base-url", url, "--yes"]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    path = hch.copilot_home(os.environ) / hch.ENV_FILE
+    path.write_text(path.read_text() + "export COPILOT_PROVIDER_BASE_URL=http://x/v1\n")
+    asked = len(seen)
+    result = CliRunner().invoke(main, ["connect", "status", "--json"])
+    (entry,) = [
+        e
+        for e in json.loads(result.output)["connections"]
+        if e["harness"] == "copilot-cli"
+    ]
+    assert entry["files"][0]["state"] == "changed"
+    assert entry["probe"]["state"] == "not probed" and len(seen) == asked
+
+
+def test_router_check_reads_the_cap_and_a_configured_session_header():
+    small = _protected()
+    for model in small["providers"]["models"]:
+        model["context_window_size"] = 40960
+    small["recipes"][0]["decisions"][0]["plugins"] = [
+        {"type": "request_params", "configuration": {"max_tokens_limit": 65535}}
+    ]
+    # a cap the window still cannot hold beside agy's opening is no cap
+    assert any("output limit" in n for n in _needs("antigravity", small))
+    named = _protected()
+    named["global"]["router"]["learning"]["protection"]["identity"] = {
+        "headers": {"session": "x-custom-session"}
+    }
+    # a configured session header replaces the session the harness names
+    for harness in ("antigravity", "openclaw", "deepseek-harness"):
+        assert any(
+            "identity.headers.session unset" in n for n in _needs(harness, named)
+        )
+
+
+def test_check_parsers_need_the_command_s_own_result_and_a_finished_run():
+    hk = importlib.import_module("cli.harness_check")
+    failed_then_other = [
+        {"type": "assistant.message", "data": {}},
+        {
+            "type": "tool.execution_start",
+            "data": {
+                "toolCallId": "a",
+                "toolName": "bash",
+                "arguments": {"command": "cat vsr-check.txt"},
+            },
+        },
+        {
+            "type": "tool.execution_complete",
+            "data": {"toolCallId": "a", "success": False},
+        },
+        {
+            "type": "tool.execution_complete",
+            "data": {"toolCallId": "b", "success": True, "result": {"content": TOKEN}},
+        },
+        {"type": "assistant.message", "data": {"content": TOKEN}},
+    ]
+    _, tool = hk._copilot_rows(failed_then_other, TOKEN)
+    assert tool.state == "failed"
+    unfinished = json.loads("[" + DSH_OK.strip().replace("\n", ",") + "]")
+    _, tool = hk._dsh_rows([e for e in unfinished if e["type"] != "final"], TOKEN)
+    assert tool.state == "failed"

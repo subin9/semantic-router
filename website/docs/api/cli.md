@@ -71,8 +71,13 @@ This reference is generated from the registered CLI commands. Command descriptio
 | [`vllm-sr config validate`](#vllm-sr-config-validate) | Validate configuration file. |
 | [`vllm-sr config versions`](#vllm-sr-config-versions) | List the configuration history, newest first. |
 | [`vllm-sr connect`](#vllm-sr-connect) | Point an agent harness at a Router gateway (System Two). |
+| [`vllm-sr connect antigravity`](#vllm-sr-connect-antigravity) | Route Antigravity's (agy) model calls through the gateway. |
 | [`vllm-sr connect claude-code`](#vllm-sr-connect-claude-code) | Route Claude Code's model calls through the gateway. |
 | [`vllm-sr connect codex`](#vllm-sr-connect-codex) | Route Codex through the gateway, with a profile or (--app) as its default. |
+| [`vllm-sr connect copilot-cli`](#vllm-sr-connect-copilot-cli) | Route Copilot CLI's model calls through the gateway, as its BYOK provider. |
+| [`vllm-sr connect cursor`](#vllm-sr-connect-cursor) | Route Cursor CLI's local agent (cursor-agent-local) through the gateway. |
+| [`vllm-sr connect deepseek-harness`](#vllm-sr-connect-deepseek-harness) | Route DeepSeek Harness's (dsh) model calls through the gateway. |
+| [`vllm-sr connect openclaw`](#vllm-sr-connect-openclaw) | Route OpenClaw's model calls through the gateway, as a provider in openclaw.json. |
 | [`vllm-sr connect pi`](#vllm-sr-connect-pi) | Route Pi's model calls through the gateway, as a provider in its models.json. |
 | [`vllm-sr connect sessions`](#vllm-sr-connect-sessions) | List the sessions --launch started and what is left of their worktrees. |
 | [`vllm-sr connect status`](#vllm-sr-connect-status) | Show what connect manages for each harness now, and whether it still holds. |
@@ -1006,6 +1011,35 @@ Point an agent harness at a Router gateway (System Two).
 | --- | --- |
 | `--help` | Show this message and exit. Default: false. |
 
+### `vllm-sr connect antigravity` {#vllm-sr-connect-antigravity}
+
+```text
+Usage: vllm-sr connect antigravity [OPTIONS] [HARNESS_ARGS]...
+```
+
+Route Antigravity's (agy) model calls through the gateway.
+
+agy reads the gateway only from its environment: the variables go in a shell
+file to load where agy starts, or (--launch) to one session of it.
+
+| Parameter | Description |
+| --- | --- |
+| `--config FILE` | The Router configuration: its first listener is the gateway, and it is checked for what the harness needs. Never edited.  [default: config.yaml] |
+| `--base-url TEXT` | The gateway's origin; otherwise derived from --config. |
+| `--serve / --no-serve` | Start the Router with vllm-sr serve --config when nothing answers at the configuration's first listener. Never with --base-url. Default: true. |
+| `--model TEXT` | The entrypoint the harness asks for.  [default: vllm-sr/auto] |
+| `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
+| `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
+| `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
+| `--yes` | Write without asking. Default: false. |
+| `--check` | Then run the harness itself once on a tiny task through the gateway, with what was written (or, with --dry-run, would be), and report each step. Spends a few short model calls on your login or key. Default: false. |
+| `--launch` | Start the harness through the gateway for this session only, writing none of its settings; arguments after -- go to the harness. Default: false. |
+| `--worktree DIRECTORY\|new[:NAME]` | With --launch, start the harness in this existing git worktree, or with new (new:NAME) in a new one: branch vllm-sr/NAME and the worktree &lt;checkout&gt;-NAME beside this checkout, from its HEAD. Nothing is switched or removed. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `[HARNESS_ARGS]...` | Optional argument. Type: text. Accepts multiple values. |
+| `--help` | Show this message and exit. Default: false. |
+
 ### `vllm-sr connect claude-code` {#vllm-sr-connect-claude-code}
 
 ```text
@@ -1023,7 +1057,7 @@ Route Claude Code's model calls through the gateway.
 | `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
 | `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
 | `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
-| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. Claude Code, Codex and Pi then budget with it instead of a window of their own.  [x&gt;=1] |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
 | `--vsr / --no-vsr` | Also set up vSR (System One) beside the agent when the listener publishes a System One model: install its plugin and point it there. Default: true. |
 | `--vsr-source TEXT` | Where the vSR plugin installs from: a marketplace's owner/repo, Git URL, or a local checkout.  [default: vllm-project/semantic-router] |
 | `--yes` | Write without asking. Default: false. |
@@ -1031,7 +1065,7 @@ Route Claude Code's model calls through the gateway.
 | `--launch` | Start the harness through the gateway for this session only, writing none of its settings; arguments after -- go to the harness. Default: false. |
 | `--worktree DIRECTORY\|new[:NAME]` | With --launch, start the harness in this existing git worktree, or with new (new:NAME) in a new one: branch vllm-sr/NAME and the worktree &lt;checkout&gt;-NAME beside this checkout, from its HEAD. Nothing is switched or removed. |
 | `--home DIRECTORY` | With --launch, run the harness with this home ($CLAUDE_CONFIG_DIR or $CODEX_HOME) in place of yours, for another login. Nothing is copied into it. |
-| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
 | `[HARNESS_ARGS]...` | Optional argument. Type: text. Accepts multiple values. |
 | `--scope CHOICE` | user: ~/.claude/settings.json ($CLAUDE_CONFIG_DIR). project: .claude/settings.local.json here.  [default: user] Choices: user, project. |
 | `--status-line` | Also show in Claude Code's status line which models answered, the last first. Default: false. |
@@ -1058,7 +1092,7 @@ The default is what the Codex app reads, and the Codex CLI without --profile.
 | `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
 | `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
 | `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
-| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. Claude Code, Codex and Pi then budget with it instead of a window of their own.  [x&gt;=1] |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
 | `--vsr / --no-vsr` | Also set up vSR (System One) beside the agent when the listener publishes a System One model: install its plugin and point it there. Default: true. |
 | `--vsr-source TEXT` | Where the vSR plugin installs from: a marketplace's owner/repo, Git URL, or a local checkout.  [default: vllm-project/semantic-router] |
 | `--yes` | Write without asking. Default: false. |
@@ -1066,12 +1100,125 @@ The default is what the Codex app reads, and the Codex CLI without --profile.
 | `--launch` | Start the harness through the gateway for this session only, writing none of its settings; arguments after -- go to the harness. Default: false. |
 | `--worktree DIRECTORY\|new[:NAME]` | With --launch, start the harness in this existing git worktree, or with new (new:NAME) in a new one: branch vllm-sr/NAME and the worktree &lt;checkout&gt;-NAME beside this checkout, from its HEAD. Nothing is switched or removed. |
 | `--home DIRECTORY` | With --launch, run the harness with this home ($CLAUDE_CONFIG_DIR or $CODEX_HOME) in place of yours, for another login. Nothing is copied into it. |
-| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
 | `[HARNESS_ARGS]...` | Optional argument. Type: text. Accepts multiple values. |
 | `--profile TEXT` | The Codex profile to write.  [default: vllm-sr] |
 | `--app` | Write the gateway as the default of Codex's shared config.toml in place of a profile, since the Codex app reads that file and no profile. This changes the default for the Codex CLI too; --undo takes it back. Default: false. |
 | `--delegate CHOICE` | Also let Codex ask Claude Code, read-only, through Claude Code's own MCP server, which answers on Claude Code's own login or key. Choices: claude-code. |
 | `--delegate-edits` | With --delegate claude-code, also add a skill that hands Claude Code one task that may edit files: claude -p, which Codex asks to run outside its sandbox. Default: false. |
+| `--help` | Show this message and exit. Default: false. |
+
+### `vllm-sr connect copilot-cli` {#vllm-sr-connect-copilot-cli}
+
+```text
+Usage: vllm-sr connect copilot-cli [OPTIONS] [HARNESS_ARGS]...
+```
+
+Route Copilot CLI's model calls through the gateway, as its BYOK provider.
+
+With the COPILOT_PROVIDER_* variables set, Copilot CLI uses that provider and
+no GitHub sign-in: they go in a shell file to load where copilot starts, or
+(--launch) to one session of it.
+
+| Parameter | Description |
+| --- | --- |
+| `--config FILE` | The Router configuration: its first listener is the gateway, and it is checked for what the harness needs. Never edited.  [default: config.yaml] |
+| `--base-url TEXT` | The gateway's origin; otherwise derived from --config. |
+| `--serve / --no-serve` | Start the Router with vllm-sr serve --config when nothing answers at the configuration's first listener. Never with --base-url. Default: true. |
+| `--model TEXT` | The entrypoint the harness asks for.  [default: vllm-sr/auto] |
+| `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
+| `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
+| `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
+| `--yes` | Write without asking. Default: false. |
+| `--check` | Then run the harness itself once on a tiny task through the gateway, with what was written (or, with --dry-run, would be), and report each step. Spends a few short model calls on your login or key. Default: false. |
+| `--launch` | Start the harness through the gateway for this session only, writing none of its settings; arguments after -- go to the harness. Default: false. |
+| `--worktree DIRECTORY\|new[:NAME]` | With --launch, start the harness in this existing git worktree, or with new (new:NAME) in a new one: branch vllm-sr/NAME and the worktree &lt;checkout&gt;-NAME beside this checkout, from its HEAD. Nothing is switched or removed. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `[HARNESS_ARGS]...` | Optional argument. Type: text. Accepts multiple values. |
+| `--help` | Show this message and exit. Default: false. |
+
+### `vllm-sr connect cursor` {#vllm-sr-connect-cursor}
+
+```text
+Usage: vllm-sr connect cursor [OPTIONS] [HARNESS_ARGS]...
+```
+
+Route Cursor CLI's local agent (cursor-agent-local) through the gateway.
+
+In its authless mode Cursor's agent-cli-local calls a provider of your own
+and no Cursor service: its variables go in a shell file to load where it
+starts, or (--launch) to one session of it.
+
+| Parameter | Description |
+| --- | --- |
+| `--config FILE` | The Router configuration: its first listener is the gateway, and it is checked for what the harness needs. Never edited.  [default: config.yaml] |
+| `--base-url TEXT` | The gateway's origin; otherwise derived from --config. |
+| `--serve / --no-serve` | Start the Router with vllm-sr serve --config when nothing answers at the configuration's first listener. Never with --base-url. Default: true. |
+| `--model TEXT` | The entrypoint the harness asks for.  [default: vllm-sr/auto] |
+| `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
+| `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
+| `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
+| `--yes` | Write without asking. Default: false. |
+| `--check` | Then run the harness itself once on a tiny task through the gateway, with what was written (or, with --dry-run, would be), and report each step. Spends a few short model calls on your login or key. Default: false. |
+| `--launch` | Start the harness through the gateway for this session only, writing none of its settings; arguments after -- go to the harness. Default: false. |
+| `--worktree DIRECTORY\|new[:NAME]` | With --launch, start the harness in this existing git worktree, or with new (new:NAME) in a new one: branch vllm-sr/NAME and the worktree &lt;checkout&gt;-NAME beside this checkout, from its HEAD. Nothing is switched or removed. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `[HARNESS_ARGS]...` | Optional argument. Type: text. Accepts multiple values. |
+| `--help` | Show this message and exit. Default: false. |
+
+### `vllm-sr connect deepseek-harness` {#vllm-sr-connect-deepseek-harness}
+
+```text
+Usage: vllm-sr connect deepseek-harness [OPTIONS] [HARNESS_ARGS]...
+```
+
+Route DeepSeek Harness's (dsh) model calls through the gateway.
+
+The provider and the profile's default model go in the profile's own patch
+list, or (--launch) in an overlay for one session of it.
+
+| Parameter | Description |
+| --- | --- |
+| `--config FILE` | The Router configuration: its first listener is the gateway, and it is checked for what the harness needs. Never edited.  [default: config.yaml] |
+| `--base-url TEXT` | The gateway's origin; otherwise derived from --config. |
+| `--serve / --no-serve` | Start the Router with vllm-sr serve --config when nothing answers at the configuration's first listener. Never with --base-url. Default: true. |
+| `--model TEXT` | The entrypoint the harness asks for.  [default: vllm-sr/auto] |
+| `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
+| `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
+| `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
+| `--yes` | Write without asking. Default: false. |
+| `--check` | Then run the harness itself once on a tiny task through the gateway, with what was written (or, with --dry-run, would be), and report each step. Spends a few short model calls on your login or key. Default: false. |
+| `--launch` | Start the harness through the gateway for this session only, writing none of its settings; arguments after -- go to the harness. Default: false. |
+| `--worktree DIRECTORY\|new[:NAME]` | With --launch, start the harness in this existing git worktree, or with new (new:NAME) in a new one: branch vllm-sr/NAME and the worktree &lt;checkout&gt;-NAME beside this checkout, from its HEAD. Nothing is switched or removed. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `[HARNESS_ARGS]...` | Optional argument. Type: text. Accepts multiple values. |
+| `--profile TEXT` | The dsh profile whose patch list gets the provider and default model.  [default: web] |
+| `--help` | Show this message and exit. Default: false. |
+
+### `vllm-sr connect openclaw` {#vllm-sr-connect-openclaw}
+
+```text
+Usage: vllm-sr connect openclaw [OPTIONS]
+```
+
+Route OpenClaw's model calls through the gateway, as a provider in openclaw.json.
+
+| Parameter | Description |
+| --- | --- |
+| `--config FILE` | The Router configuration: its first listener is the gateway, and it is checked for what the harness needs. Never edited.  [default: config.yaml] |
+| `--base-url TEXT` | The gateway's origin; otherwise derived from --config. |
+| `--serve / --no-serve` | Start the Router with vllm-sr serve --config when nothing answers at the configuration's first listener. Never with --base-url. Default: true. |
+| `--model TEXT` | The entrypoint the harness asks for.  [default: vllm-sr/auto] |
+| `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
+| `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
+| `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
+| `--yes` | Write without asking. Default: false. |
+| `--check` | Then run the harness itself once on a tiny task through the gateway, with what was written (or, with --dry-run, would be), and report each step. Spends a few short model calls on your login or key. Default: false. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
 | `--help` | Show this message and exit. Default: false. |
 
 ### `vllm-sr connect pi` {#vllm-sr-connect-pi}
@@ -1091,10 +1238,10 @@ Route Pi's model calls through the gateway, as a provider in its models.json.
 | `--api-key-env TEXT` | The variable that holds the listener's API key.  [default: VLLM_SR_API_KEY] |
 | `--dry-run` | Print the plan and the changes without writing anything. Default: false. |
 | `--undo` | Take back what earlier runs set; keys changed since are left as they are. Default: false. |
-| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. Claude Code, Codex and Pi then budget with it instead of a window of their own.  [x&gt;=1] |
+| `--context-window INTEGER RANGE` | The smallest context window, in tokens, of the models the gateway can pick; by default read from the configuration's model cards. The harness then budgets with it instead of a window of its own.  [x&gt;=1] |
 | `--yes` | Write without asking. Default: false. |
 | `--check` | Then run the harness itself once on a tiny task through the gateway, with what was written (or, with --dry-run, would be), and report each step. Spends a few short model calls on your login or key. Default: false. |
-| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
+| `--key-command CMD` | A shell command that prints the listener's API key, in place of --api-key-env: written as the harness's own key helper (Claude Code's apiKeyHelper, the Codex provider's auth command, Pi's "!command" apiKey, the Antigravity shell file's key line), which the harness runs itself: Claude Code and Codex again every 5 minutes by default, Pi before each request, Antigravity's file when it is loaded, Copilot CLI's COPILOT_PROVIDER_API_KEY_COMMAND, which it runs before each request. OpenClaw and DeepSeek Harness take --api-key-env only. connect itself runs it only when it calls the gateway, and never shows or writes what it prints. |
 | `--help` | Show this message and exit. Default: false. |
 
 ### `vllm-sr connect sessions` {#vllm-sr-connect-sessions}
@@ -1126,8 +1273,9 @@ Usage: vllm-sr connect status [OPTIONS]
 Show what connect manages for each harness now, and whether it still holds.
 
 Read from the undo records beside Claude Code's settings (user and project),
-in the Codex home and in Pi's agent directory; the gateway gets one short
-request per connection.
+in the Codex home, in Pi's agent directory, beside OpenClaw's configuration
+in Antigravity's and Copilot CLI's homes and in each DeepSeek Harness
+profile; the gateway gets one short request per connection.
 
 | Parameter | Description |
 | --- | --- |

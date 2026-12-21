@@ -164,7 +164,11 @@ class Change:
 SECRET_NAME = re.compile(
     r"token|secret|password|passwd|api[_-]?key|authorization|credential", re.I
 )
-SETTING_LINE = re.compile(r'(\s*"?([\w.-]+)"?\s*[=:]\s*)(.*?)(,?\s*)$')
+# A shell file's `export NAME=value` is a setting too.
+SETTING_LINE = re.compile(r'(\s*(?:export\s+)?"?([\w.-]+)"?\s*[=:]\s*)(.*?)(,?\s*)$')
+# The key lines connect writes in a shell file, which name where the key comes
+# from and hold none: a variable it reads, or a command substitution it opens.
+SHELL_REFERENCE = re.compile(r'"\$\{\w+\}"|"\$\(')
 
 
 # Characters of a line a preview shows; Codex's model catalog holds its base
@@ -220,9 +224,16 @@ def hide_secrets(text: str) -> str:
     for line in text.splitlines(keepends=True):
         found = SETTING_LINE.match(line)
         shown = line
-        if found and not found.group(2).lower().endswith("env_key"):
+        # an env_key or apiKeyEnv names the variable that holds the key
+        if found and not found.group(2).lower().endswith(("env_key", "apikeyenv")):
             name, value = found.group(2), found.group(3)
-            if SECRET_NAME.search(name) or "bearer " in value.lower():
+            # where the key comes from, the placeholder that is no key, or a
+            # token limit
+            limit = name.lower().endswith("_tokens") and value.isdigit()
+            reference = SHELL_REFERENCE.fullmatch(value) or value == NO_KEY or limit
+            if (SECRET_NAME.search(name) or "bearer " in value.lower()) and not (
+                reference
+            ):
                 shown = f'{found.group(1)}"<hidden>"{found.group(4)}'
         body = shown.rstrip("\n")
         if len(body) > SHOWN_LINE:
@@ -827,13 +838,14 @@ def write_private(
     path: Path, text: str, *, always: bool = False, mode: int | None = None
 ) -> None:
     """Write text with mode, by default the file's own; a file created here, and
-    every file with always, is readable by its owner only.
+    every file with always, is readable by its owner only, and so is a folder
+    created for it: OpenClaw keeps no log in a state folder others can write.
 
     The text goes to a file beside it that then replaces it, so a crash never
     leaves the settings half written.
     """
     path = path.resolve()  # a settings file linked from elsewhere stays a link
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if mode is None:
         keep = path.exists() and not always
         mode = stat.S_IMODE(path.stat().st_mode) if keep else 0o600

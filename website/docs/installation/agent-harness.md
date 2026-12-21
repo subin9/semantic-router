@@ -304,7 +304,9 @@ writes its own copy, marks its run; the check of a written provider is listed.
   even after the steps above passed.
 
 `vllm-sr connect status` reads the undo records beside Claude Code's user and
-project settings, in the Codex home and in Pi's agent directory. For each
+project settings, in the Codex home, in Pi's agent directory, beside
+OpenClaw's `openclaw.json`, in Antigravity's, Copilot CLI's and Cursor CLI's
+homes and in each DeepSeek Harness profile. For each
 connection it shows the files written, the gateway, the entrypoint, the review and memory models (Codex), the context
 window and the login, whether each file still holds what connect wrote
 (`as written`, `changed` with the keys that differ, or `missing`; tables Codex
@@ -314,9 +316,12 @@ as `codex mcp add` does with `300.0` for `300`, count as written, as for
 gateway answers a basic reply now. That sends one short request with the key
 the harness would send and waits up to 5 seconds. It sends nothing, and says
 why, once Claude Code's settings name another gateway or model than connect
-wrote, or the Codex profile, Codex's shared `config.toml` (`--app`) or Pi's
-`models.json` no longer holds what connect wrote, since the key they send may
-then be for another gateway. A Pi connection fails when Pi's `auth.json` holds
+wrote, or the Codex profile, Codex's shared `config.toml` (`--app`), Pi's
+`models.json`, OpenClaw's `openclaw.json`, Antigravity's, Copilot CLI's or
+Cursor CLI's shell file or a DeepSeek Harness profile's `cordis.patch.yml` no longer holds what connect wrote, since the key they
+send may then be for another gateway. For Antigravity, Copilot CLI and Cursor CLI it also
+says whether the shell it runs in has loaded that file, since they read the
+gateway only from their environment. A Pi connection fails when Pi's `auth.json` holds
 a key of its own for `vllm-sr`, which Pi sends in its place. Under
 `overridden here` it names the project settings in the current directory that
 win over what connect wrote, the ones connect warns about after writing: a
@@ -1831,35 +1836,135 @@ OpenAI-compatible provider:
 The Router settings are those of [Pi](#router-settings-for-pi). These settings
 were checked with OpenCode 1.18.10.
 
+## OpenClaw
+
+```bash
+export VLLM_SR_API_KEY=<the listener's API key>   # leave unset when it has none
+vllm-sr connect openclaw --config config.yaml
+openclaw agent --local --model vllm-sr/vllm-sr/auto -m "<message>"
+```
+
+[OpenClaw](https://docs.openclaw.ai) reads model providers from `models.providers`
+in `openclaw.json`: `$OPENCLAW_CONFIG_PATH`, else that file in
+`$OPENCLAW_STATE_DIR`, by default `~/.openclaw`. The command adds a `vllm-sr`
+provider there on Chat Completions and leaves the rest of the file as it is.
+`openclaw config validate` accepts what it writes.
+
+```json
+{
+  "models": {
+    "providers": {
+      "vllm-sr": {
+        "name": "vLLM Semantic Router",
+        "baseUrl": "http://localhost:8899/v1",
+        "api": "openai-completions",
+        "apiKey": { "source": "env", "provider": "default", "id": "VLLM_SR_API_KEY" },
+        "models": [
+          {
+            "id": "vllm-sr/auto",
+            "name": "vllm-sr/auto",
+            "maxTokens": 32000,
+            "compat": { "supportsPromptCacheKey": true },
+            "contextWindow": 131072
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+- The file holds no key. `apiKey` is a SecretRef to `$VLLM_SR_API_KEY`, which
+  OpenClaw resolves where it runs, so set it for the OpenClaw Gateway too. A
+  listener without keys gets `auth: none`, which sends no `Authorization`
+  header. OpenClaw runs a command for a key only as an exec secret provider,
+  an executable of your own that speaks its JSON protocol, so the command
+  refuses `--key-command`.
+- `compat.supportsPromptCacheKey` has OpenClaw send a `prompt_cache_key`,
+  which keeps its calls on a warm prompt cache and which the Router keys
+  OpenClaw's session on (see
+  [Session identification](../api/session-identification)). The Router also
+  knows OpenClaw's compaction call by it, since that call's prompt carries no
+  OpenClaw comment.
+- The default model is not changed. Select the provider with `--model`, or
+  make it the default with
+  `openclaw config set agents.defaults.model.primary vllm-sr/vllm-sr/auto`, then
+  restart a running Gateway with `openclaw gateway restart`.
+- The command warns when OpenClaw would refuse the model: a non-empty
+  `agents.defaults.modelPolicy.allow` that does not name it or `vllm-sr/*`, or
+  in a file OpenClaw has not yet moved to that policy, a non-empty
+  `agents.defaults.models`. It also warns about an agent's own
+  `agents/<id>/agent/models.json` in the state directory that names `vllm-sr`
+  with another `baseUrl`, which that agent uses instead. The check runs in a
+  state directory of its own, so it passes despite either: act on the warning.
+
+The Router settings are those of [Pi](#router-settings-for-pi).
+
+`--check` runs one embedded turn, `openclaw agent --local --json`, in a state
+directory of the check's own whose configuration holds only the provider and
+a workspace in the check's temporary directory, so no Gateway takes it and it
+joins none of your sessions. These settings were checked with OpenClaw
+2026.12.16: the check, an embedded turn on the written configuration, and a
+turn through a running OpenClaw Gateway with the provider as its default
+model.
+
 ## Antigravity
+
+```bash
+export VLLM_SR_API_KEY=<the listener's API key>   # leave unset when it has none
+vllm-sr connect antigravity --config config.yaml
+. ~/.gemini/antigravity-cli/vllm-sr.env
+agy --model vllm-sr/auto
+```
 
 [Antigravity](https://antigravity.google) is Google's agent: the `agy` CLI,
 the Antigravity app and its IDE extensions. Its enterprise gateway mode sends
 every model call to a gateway you name instead of Google, with no Google
-sign-in, and its OpenAI wire speaks Chat Completions. Set these in the shell
-that starts `agy`:
+sign-in, and its OpenAI wire speaks Chat Completions. agy reads that gateway
+only from the environment it starts in, so the command writes the variables
+to `~/.gemini/antigravity-cli/vllm-sr.env`. Load it in the shell that starts
+agy, or add the `.` line to your shell's startup file. `vllm-sr connect agy`
+is the same command.
 
 ```bash
 export AGY_LLM_GATEWAY_URL=http://localhost:8899
-export AGY_LLM_GATEWAY_API_KEY="$VLLM_SR_API_KEY"
 export AGY_LLM_GATEWAY_WIRE_PROTOCOL=openai
-export AGY_LLM_GATEWAY_TIER_PRO=vllm-sr/auto AGY_LLM_GATEWAY_TIER_FLASH=vllm-sr/auto AGY_LLM_GATEWAY_TIER_FLASH_LITE=vllm-sr/auto
-agy --model vllm-sr/auto
+export AGY_LLM_GATEWAY_TIER_PRO=vllm-sr/auto
+export AGY_LLM_GATEWAY_TIER_FLASH=vllm-sr/auto
+export AGY_LLM_GATEWAY_TIER_FLASH_LITE=vllm-sr/auto
+AGY_LLM_GATEWAY_API_KEY="${VLLM_SR_API_KEY}"
+export AGY_LLM_GATEWAY_API_KEY
 ```
 
+To start agy through the gateway once without that file, run
+`vllm-sr connect antigravity --config config.yaml --launch`; arguments after
+`--` go to agy. That session sends its own `x-vsr-session-id` through
+`AGY_LLM_GATEWAY_HEADERS`, and `vllm-sr connect sessions` lists it.
+
 - `AGY_LLM_GATEWAY_URL` has no `/v1`: agy adds `/v1/chat/completions` itself.
-  It sends the key as a bearer token; when the listener has no `api_keys`,
-  any value works, but the variable must be set.
-- Leave `AGY_LLM_GATEWAY_MODELS` unset. agy then lists the gateway's models
+- The file holds no key. Its key line reads `$VLLM_SR_API_KEY`, or with
+  `--key-command` runs the command, when the file is loaded; the command sits
+  on lines of its own, and a command that fails says so on loading. agy sends
+  the key as a bearer token and needs the variable set even when the listener
+  has no `api_keys`, so a listener without keys gets a placeholder.
+- `AGY_LLM_GATEWAY_MODELS` stays unset. agy then lists the gateway's models
   from `/v1/models` and asks each for up to 65,535 output tokens; a model named
-  only in that variable gets 4,096, which cuts long file writes.
+  only in that variable gets 4,096, which cuts long file writes. agy has no
+  setting for a gateway model's context window, so the command takes no
+  `--context-window`.
+- A model whose window cannot hold that 65,535-token output beside agy's
+  opening request (8,698 tokens with Qwen3-32B) refuses every call with
+  `context_length_exceeded`. The command then asks for a `request_params`
+  `max_tokens_limit` on each decision that can pick such a model, half its
+  window, which the Router applies before it admits the request.
 - A subagent may ask for agy's `pro`, `flash` or `flash_lite` tier. Without the
-  three tier variables it goes to the first model `/v1/models` lists, so point
-  them at the entrypoint the session uses.
+  three tier variables it goes to the first model `/v1/models` lists, so the
+  file points them at the entrypoint the session uses.
 - agy sends no session header. It names the conversation each call belongs to
   in its system prompt, and a subagent, which runs in a conversation of its
-  own, also names the conversation that invoked it. With
-  `identity.headers` unset, protection, Replay and routing memory key every
+  own, also names the conversation that invoked it. Protection reads it only
+  while `identity.headers.session` names no header, which the command asks
+  for. With `identity.headers` unset, protection, Replay and routing memory key every
   call on the main agent's conversation, and a subagent's call as an agent of
   it, as they do OpenCode's subagents.
 - The [`agent`](../tutorials/signal/heuristic/agent) signal matches it as
@@ -1867,9 +1972,74 @@ agy --model vllm-sr/auto
   summaries as the `compaction` request class, and the call its TUI makes to
   title a new conversation, which names no conversation, as `auxiliary`.
 
+`--check` runs `agy -p` once with its event stream, on an embedded language
+server, with the variables the file sets and a settings object that allows
+only the check's command. It runs in a home of the check's own, so the
+conversation joins none of yours.
+
 Its default wire, `genai`, and the JetBrains and Zed extensions, which speak
 only that wire, need Gemini's `generateContent` API, which the gateway does not
-serve. These settings were checked with agy 1.5.31.
+serve. These settings were checked with agy 1.6.0.
+
+## DeepSeek Harness
+
+```bash
+export VLLM_SR_API_KEY=<the listener's API key>   # any value when it has none
+vllm-sr connect deepseek-harness --config config.yaml
+dsh web
+```
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`)
+boots a profile from layers of plugin patches, the last of them the profile's
+own `cordis.patch.yml` in `$DSH_HOME/profiles/<profile>` (`DSH_HOME` is
+`~/.dsh` by default). The command adds two entries to that list for the
+profile `--profile` names, `web` by default: a `vllm-sr` provider on Chat
+Completions, and the profile's default model. `vllm-sr connect dsh` is the
+same command.
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      vllm-sr:
+        displayName: vLLM Semantic Router
+        api: openai-completions
+        baseURL: http://localhost:8899/v1
+        apiKeyEnv: VLLM_SR_API_KEY
+        models:
+        - id: vllm-sr/auto
+          contextWindow: 131072
+          maxTokens: 32000
+- id: agent-default-model
+  config:
+    provider: vllm-sr
+    model: vllm-sr/auto
+```
+
+- dsh takes an entry's `config` whole, so a second `llm-pi-ai` or
+  `agent-default-model` entry would replace the one you have. The command
+  refuses a profile that already holds either, or a list it cannot add to
+  (a flow list), and prints the entries to add yourself. It keeps the file's
+  comments, entries and `!!js` expressions, and
+  `--undo` gives the file back as it was. dsh sets a profile up the first time
+  it starts, so start it once before connecting it.
+- The file holds no key: `apiKeyEnv` names the variable dsh reads it from.
+  dsh refuses a provider without a key, so a listener without keys still needs
+  that variable set, to any value; the command says so. It takes no
+  `--key-command`.
+- The output limit is the one the command gives the other harnesses, or a
+  quarter of the context window when that is lower; dsh's opening request took
+  6,060 tokens with Qwen3-32B.
+- `compat.promptCacheKeyMode: enabled` has dsh send its session id in
+  `prompt_cache_key`, which the Router keys its session on. The
+  [`agent`](../tutorials/signal/heuristic/agent) signal matches it as
+  `harness: deepseek_harness`.
+
+`--launch` starts `dsh <profile>` once with the entries in an overlay
+(`--patch`), which sends its own `x-vsr-session-id`, and writes nothing.
+`--check` runs dsh's `headless` profile once from such an overlay, in a home
+of the check's own. These settings were checked with DeepSeek Harness
+0.3.0-rc.4.
 
 ## VS Code
 
@@ -1888,16 +2058,57 @@ sends one `x-session-id`, and no `x-conversation-id`.
 
 ## Copilot CLI
 
-Copilot CLI reaches the gateway as a bring-your-own-key provider. It sends
-Chat Completions requests and needs a model that supports tool calling and
-streaming. Its automatic model selection does not apply to a provider you add,
-so name the model with `--model`.
+```bash
+export VLLM_SR_API_KEY=<the listener's API key>   # leave unset when it has none
+vllm-sr connect copilot-cli --config config.yaml
+. ~/.copilot/vllm-sr.env
+copilot --model vllm-sr/auto
+```
 
-Add the provider to `providers.json` in the Copilot home (`$COPILOT_HOME`, by
-default `~/.copilot`). Copilot CLI does not add `/v1` to `baseUrl`, and it
-reads `apiKey` as literal text, not as the name of a variable. Write the key
-itself and keep the file private, or leave `apiKey` out when the listener has
-no `api_keys`:
+Copilot CLI reaches the gateway as a bring-your-own-key provider over Chat
+Completions. With `COPILOT_PROVIDER_BASE_URL` set it uses that provider and
+needs no GitHub sign-in, and it ignores a saved `providers.json`. The command
+writes the provider variables to `vllm-sr.env` in the Copilot home
+(`$COPILOT_HOME`, by default `~/.copilot`); load it in the shell that starts
+`copilot`, or add the `.` line to your shell's startup file. `vllm-sr connect
+copilot` is the same command, and `--launch` starts Copilot CLI with the
+variables for one session, which sends its own `x-vsr-session-id` in
+`COPILOT_PROVIDER_HEADERS`.
+
+```bash
+export COPILOT_PROVIDER_BASE_URL=http://localhost:8899/v1
+export COPILOT_PROVIDER_TYPE=openai
+export COPILOT_PROVIDER_WIRE_API=completions
+export COPILOT_MODEL=vllm-sr/auto
+export COPILOT_PROVIDER_MAX_OUTPUT_TOKENS=32000
+export COPILOT_PROVIDER_MAX_PROMPT_TOKENS=99072
+COPILOT_PROVIDER_API_KEY="${VLLM_SR_API_KEY}"
+export COPILOT_PROVIDER_API_KEY
+```
+
+- The file holds no key. It reads `$VLLM_SR_API_KEY` when it is loaded, or
+  with `--key-command` sets `COPILOT_PROVIDER_API_KEY_COMMAND`, which Copilot
+  CLI runs for a fresh key before each request. A listener without keys gets
+  no key variable. The file first unsets both, so a key an earlier one left in
+  the shell never reaches this gateway.
+- For a model it does not know, Copilot CLI assumes 128,000 prompt tokens. The
+  command sets the output limit to the one it gives the other harnesses, or a
+  quarter of the context window when that is lower, and the prompt limit to
+  the rest of the window. Copilot CLI's opening request alone took 14,266
+  tokens with Qwen3-32B, and it sends nothing when its system prompt and tools
+  do not fit the prompt limit.
+- The Router reads no session Copilot CLI sends, so protection holds its
+  model only with `identity.synthesize: conversation_start` (see
+  [Keep a sessionless conversation](../tutorials/learning/protection#keep-a-sessionless-conversation)),
+  which the command asks for, or for a session `--launch` starts, which pins
+  one in `x-vsr-session-id`.
+
+`--check` runs `copilot -p` once with its JSON events, allowed to run only the
+check's command, with no custom instructions, in a home of the check's own.
+
+To keep the provider in `providers.json` instead, add it there yourself.
+Copilot CLI does not add `/v1` to `baseUrl`, and it reads `apiKey` as literal
+text, not as the name of a variable, so the file then holds the key:
 
 ```json
 {
@@ -1915,25 +2126,10 @@ no `api_keys`:
 }
 ```
 
-Restart Copilot CLI, then run `copilot --model vllm-sr/auto`. `--model` takes
-the provider name and the entry's `id`, so `id` is `auto` and `wireModel` is the
-public model ID that goes to the gateway.
-
-To keep the key out of the file, set the provider in the environment for one
-run; Copilot CLI then reads the key from your shell:
-
-```bash
-COPILOT_PROVIDER_BASE_URL=http://localhost:8899/v1 \
-COPILOT_PROVIDER_API_KEY="$VLLM_SR_API_KEY" \
-COPILOT_MODEL=vllm-sr/auto \
-copilot
-```
-
-For a model it does not know, Copilot CLI assumes 128,000 prompt tokens. Set
-`maxPromptTokens` and `maxOutputTokens` on the entry to the smallest limits
-across the recipe's models, as
-[Set budgets before running a task](#set-budgets-before-running-a-task)
-explains. There is no `vllm-sr connect` target for Copilot CLI yet.
+`--model` then takes the provider name and the entry's `id`, so `id` is `auto`
+and `wireModel` is the public model ID that goes to the gateway. Set
+`maxPromptTokens` and `maxOutputTokens` on the entry as the command sets the
+variables above. These settings were checked with Copilot CLI 1.0.129.
 
 ### The vSR plugin
 
@@ -1985,6 +2181,93 @@ lists every setting.
 These settings were checked with Copilot CLI 1.0.114: the provider against a
 mocked Chat Completions server, the plugin against a `vllm-srun` decision
 model. The listener path was checked only against a mocked listener.
+
+## Cursor CLI
+
+```bash
+export VLLM_SR_API_KEY=<the listener's API key>   # leave unset when it has none
+vllm-sr connect cursor --config config.yaml
+. ~/.cursor/vllm-sr.env
+cursor-agent-local --model vllm-sr/auto
+```
+
+Cursor's terminal agent calls the gateway itself when it runs as its local
+build, `cursor-agent-local` (Cursor's `agent-cli-local` package). The `agent`
+that `curl https://cursor.com/install | bash` installs is the other build,
+which sends every call through Cursor's servers. Install the local build
+beside it, with the version that installer names in its `DOWNLOAD_URL`:
+
+```bash
+V=2026.12.15-99da7c2
+OS=$(uname -s | tr A-Z a-z); ARCH=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
+URL=https://downloads.cursor.com/lab/$V/$OS/$ARCH/agent-cli-local-package.tar.gz
+DIR=~/.local/share/cursor-agent-local/$V
+mkdir -p "$DIR" ~/.local/bin
+cd "$(mktemp -d)"
+curl -fsSL "$URL" -o pkg.tar.gz
+curl -fsSL "$URL.sha256" | sed 's/ .*/  pkg.tar.gz/' | sha256sum -c -
+tar -xzf pkg.tar.gz --strip-components=1 -C "$DIR"
+ln -sf "$DIR/cursor-agent-local" ~/.local/bin/cursor-agent-local
+```
+
+On macOS use `shasum -a 256 -c -` in place of `sha256sum -c -`. In its
+authless mode, `CURSOR_ENABLE_AUTHLESS=1`, it signs in to no Cursor account and
+sends nothing to Cursor's servers. The command writes its variables to
+`vllm-sr.env` in `~/.cursor`; load it in the shell that starts
+`cursor-agent-local`, or add the `.` line to your shell's startup file.
+`--launch` starts it with the variables for one session and sends its own
+`x-vsr-session-id` in `CURSOR_LOCAL_AGENT_HEADERS`.
+
+```bash
+export CURSOR_LOCAL_AGENT_BASE_URL=http://localhost:8899/v1
+export CURSOR_MODEL=vllm-sr/auto
+export CURSOR_ENABLE_AUTHLESS=1
+unset CURSOR_LOCAL_AGENT_API_KEY
+CURSOR_LOCAL_AGENT_API_KEY="${VLLM_SR_API_KEY}"
+export CURSOR_LOCAL_AGENT_API_KEY
+```
+
+- The file holds no key. It reads `$VLLM_SR_API_KEY` when it is loaded, or
+  with `--key-command` runs the command then. A listener without keys gets no
+  key variable.
+- Cursor CLI has no setting for a provider model's context window, so the
+  command takes no `--context-window`.
+- The Router reads no session Cursor CLI sends, so protection holds its model
+  only with `identity.synthesize: conversation_start`, which the command asks
+  for, or for a session `--launch` starts, which pins one in
+  `x-vsr-session-id`.
+
+`--check` runs `cursor-agent-local -p` once with its event stream, in a home
+of the check's own and a directory that holds only the check's file. It has no
+allowlist for one command on the command line, so the check runs it with
+`--force`, as the Pi check runs Pi.
+
+### The Cursor desktop app
+
+The desktop app takes a gateway in its own settings, which `vllm-sr connect`
+does not write. Its calls come from Cursor's servers, with
+`User-Agent: Cursor/<version>`, so the gateway needs a public HTTPS URL that
+they can reach, and the listener should require `api_keys`. It needs a paid
+Cursor plan: on a free plan the app stops at "Cursor Subscription Required"
+before any request leaves. In **Settings > Models**:
+
+1. Under **API Keys > OpenAI API Key**, turn on **Override OpenAI Base URL**
+   and set **Base URL** to the gateway's public URL with `/v1`, for example
+   `https://gateway.example.com/v1`.
+2. Set **API Key** to the listener's key, then turn on **Use OpenAI API Key**
+   and confirm.
+3. In **Add or search model**, choose **Add Custom Model** and add
+   `vllm-sr/auto`.
+4. Pick `vllm-sr/auto` in the chat's model picker.
+
+The app sends `vllm-sr/auto` as the model. To also send the models Cursor
+lists of its own through the gateway, route the ones the listener does not
+serve with `unserved_models`, as [Model names the harness picks itself](#model-names-the-harness-picks-itself) shows. A conversation's calls arrive as
+`harness: cursor`. This was checked with the
+desktop app 3.35.11: an Agent turn that wrote a file through the Router to
+Qwen3-32B.
+These settings were checked with `cursor-agent-local` 2026.12.15 against
+Qwen3-32B through the Router.
 
 ## Set budgets before running a task
 

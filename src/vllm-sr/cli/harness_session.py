@@ -20,6 +20,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from cli import harness_chat as hch
 from cli import harness_connect as hc
 from cli.commands.runtime_paths import _create_or_harden_private_directory
 from cli.instance_paths import cli_state_directory
@@ -55,6 +56,14 @@ def session_env(harness: str, env: dict[str, str], home: Path | None) -> dict[st
 def home_of(harness: str, env: dict[str, str]) -> Path:
     if harness == "codex":
         return hc.codex_home(env)
+    if harness == "antigravity":
+        return hch.agy_home(env)
+    if harness == "copilot-cli":
+        return hch.copilot_home(env)
+    if harness == "cursor":
+        return hch.cursor_home(env)
+    if harness == "deepseek-harness":
+        return hch.dsh_home(env)
     return hc.claude_settings_path("user", Path.cwd(), env).parent
 
 

@@ -29,6 +29,35 @@ CLAUDE_HEADERS = {
 CODEX_HEADERS = {"session": "session-id", "agent": "thread-id"}
 # what Pi sends with the session-affinity compat connect writes; it names no agent
 PI_HEADERS = {"session": "x-session-id"}
+# The harnesses that call the gateway's Chat Completions API, as Pi does.
+# Antigravity sends no identity header, and the Router reads its session from
+# the conversation its system prompt names. OpenClaw sends none either, so
+# protection keys it on how its conversation starts.
+# Copilot CLI sends its session in x-client-session-id, which the Router reads
+# for it while identity.headers.session names no header of its own.
+CHAT_HARNESSES = (
+    "pi",
+    "openclaw",
+    "antigravity",
+    "copilot-cli",
+    "deepseek-harness",
+    "cursor",
+)
+CHAT_HEADERS = {
+    "openclaw": {},
+    "antigravity": {},
+    "copilot-cli": {},
+    "deepseek-harness": {},
+    "cursor": {},
+}
+# the harnesses that send no session the Router reads, so protection keys them
+# on how their conversation starts, and those that name one in the request body
+UNNAMED_SESSIONS = ("copilot-cli", "cursor")
+NAMED_SESSIONS = ("antigravity", "openclaw", "deepseek-harness")
+SYNTHESIZE_NEED = (
+    "identity.synthesize: conversation_start: the Router reads no session the"
+    " harness sends, so without it protection keeps no model for its session"
+)
 # what the Router reads when protection's identity.headers names none: the session
 # a request pins with a session_id_headers default, then these, as
 # defaultIdentityHeaders in its config package lists them
@@ -283,10 +312,88 @@ def _pi_findings(
     # and sends no session header, so neither finding applies.
     if _caller_of(doc, reach) == "anthropic":
         return []
+    return _chat_findings(doc, router, reach, decisions)
+
+
+def _chat_findings(
+    doc: dict, router: dict, reach, decisions, headers: dict[str, str] = PI_HEADERS
+) -> list[RouterFinding | None]:
+    """A Chat Completions harness on a gateway key: a reasoning signature an
+    anthropic backend gives does not survive Chat Completions, and protection
+    reads the session from the headers the harness sends (none for one the
+    Router reads the session of from the request)."""
     return [
         _signature_finding(router, _to_anthropic(doc, reach, decisions)),
-        _protection_finding(router, PI_HEADERS),
+        _protection_finding(router, headers),
     ]
+
+
+# agy (1.6.1) asks every model a gateway lists for 65,535 output tokens, and its
+# opening request took 8,698 input tokens (Qwen3-32B's tokenizer, measured on
+# the Router's Replay), so a model whose window holds less than both refuses
+# agy's first call: the output reserve leaves no room for the input.
+AGY_OUTPUT_TOKENS = 65535
+AGY_OPENING_TOKENS = 8698
+
+
+def _agy_output_findings(doc: dict, decisions) -> list[RouterFinding]:
+    """A request_params cap on each decision that can pick a model too small for
+    agy's output reserve beside its opening request; half the smallest such
+    window leaves the other half for the conversation."""
+    findings = []
+    for _, decision in decisions:
+        caps = [
+            (plugin.get("configuration") or {}).get("max_tokens_limit")
+            for plugin in decision.get("plugins") or []
+            if isinstance(plugin, dict) and plugin.get("type") == "request_params"
+        ]
+        windows = context_windows(doc, _decision_models(decision)).values()
+        small = [w for w in windows if w and w < AGY_OUTPUT_TOKENS + AGY_OPENING_TOKENS]
+        # a cap that still leaves the opening request room is enough
+        room = min(small, default=0) - AGY_OPENING_TOKENS
+        if not small or any(isinstance(c, int) and 0 < c <= room for c in caps):
+            continue
+        limit = min(int(MAX_OUTPUT_TOKENS), min(small) // 2)
+        findings.append(
+            RouterFinding(
+                f"an output limit on decision {decision.get('name')}: agy asks every"
+                f" call for {AGY_OUTPUT_TOKENS:,} output tokens, which a"
+                f" {min(small):,}-token window cannot hold beside its opening"
+                " request, so every call is refused",
+                "plugins:\n  - type: request_params\n    configuration:\n"
+                f"      max_tokens_limit: {limit}",
+            )
+        )
+    return findings
+
+
+def _named_session_finding(router: dict) -> RouterFinding | None:
+    """agy names its conversation in its prompt, and OpenClaw and DeepSeek
+    Harness their session in prompt_cache_key, which protection reads only
+    while identity.headers.session names no header of its own."""
+    named = _get(router, "learning", "protection", "identity", "headers", "session")
+    if not named:
+        return None
+    return RouterFinding(
+        f"learning.protection.identity.headers.session unset: it names {named},"
+        " so protection reads no session the harness itself names",
+        "global:\n  router:\n    learning:\n      protection:\n        identity:\n"
+        "          headers:\n            session: null",
+    )
+
+
+def _synthesize_finding(router: dict) -> RouterFinding | None:
+    """Copilot CLI and Cursor CLI send their session in headers the Router
+    does not read, so protection holds their model only when it keys the
+    conversation on how it starts."""
+    synthesize = _get(router, "learning", "protection", "identity", "synthesize")
+    if synthesize == "conversation_start":
+        return None
+    return RouterFinding(
+        SYNTHESIZE_NEED,
+        "global:\n  router:\n    learning:\n      protection:\n        identity:\n"
+        "          synthesize: conversation_start",
+    )
 
 
 def system_one_models(doc: dict | None, gateway: str | None = None) -> list[str]:
@@ -748,12 +855,21 @@ def check_router_config(
     reach = (lambda _: True) if reachable is None else set(reachable).__contains__
     findings = {"claude-code": _claude_findings, "pi": _pi_findings}
     decisions = _reachable_decisions(doc, model)
-    found = findings.get(harness, _codex_findings)(doc, router, reach, decisions)
+    if harness in CHAT_HEADERS:
+        found = _chat_findings(doc, router, reach, decisions, CHAT_HEADERS[harness])
+        if harness in UNNAMED_SESSIONS:
+            found.append(_synthesize_finding(router))
+        if harness == "antigravity":
+            found += _agy_output_findings(doc, decisions)
+        if harness in NAMED_SESSIONS:
+            found.append(_named_session_finding(router))
+    else:
+        found = findings.get(harness, _codex_findings)(doc, router, reach, decisions)
     found += _fallback_findings(doc, decisions)
     found += _total_timeout_findings(doc, reach, model, decisions)
     # an entrypoint that reaches one model has no model to keep
     single = len(set(reachable or [])) == 1
-    needs = (PROTECTION_NEED, IDENTITY_NEED)
+    needs = (PROTECTION_NEED, IDENTITY_NEED, SYNTHESIZE_NEED)
     return [f for f in found if f and not (single and f.need in needs)]
 
 
@@ -803,7 +919,7 @@ def _probe_request(harness: str, model: str) -> tuple[str, dict, dict]:
                 ],
             },
         )
-    if harness == "pi":
+    if harness in CHAT_HARNESSES:
         return (
             "/v1/chat/completions",
             {},
@@ -857,7 +973,7 @@ def _reply_of(harness: str, events: list[dict]) -> tuple[dict | None, str]:
             None,
         )
         return {"content": blocks, "text": text, "stop_reason": stop}, ""
-    if harness == "pi":
+    if harness in CHAT_HARNESSES:
         return _chat_reply(events)
     done = next(
         (
@@ -918,7 +1034,7 @@ def _called_tool(harness: str, answer: dict) -> bool:
         return any(
             block.get("type") == "tool_use" for block in answer.get("content") or []
         )
-    if harness == "pi":
+    if harness in CHAT_HARNESSES:
         return bool(answer.get("tool_calls"))
     return any(
         item.get("type") == "function_call" for item in answer.get("output") or []
@@ -935,7 +1051,7 @@ def _plain_problem(harness: str, answer: Any) -> str:
         ):
             return "the answer is not a Messages reply"
         return ""
-    if harness == "pi":
+    if harness in CHAT_HARNESSES:
         # the Router names the object, which it also accepts from a backend unnamed
         choices = answer.get("choices")
         if answer.get("object") not in (None, "chat.completion") or not (
@@ -959,7 +1075,7 @@ def _plain_request(harness: str, model: str) -> dict:
             "max_tokens": 64,
             "messages": [{"role": "user", "content": question}],
         }
-    if harness == "pi":
+    if harness in CHAT_HARNESSES:
         return {
             "model": model,
             "max_completion_tokens": 64,
@@ -970,7 +1086,7 @@ def _plain_request(harness: str, model: str) -> dict:
 
 def _text_of(harness: str, reply: dict) -> str:
     """The text a finished reply gives, which the answer to a tool result needs."""
-    if harness in ("claude-code", "pi"):
+    if harness == "claude-code" or harness in CHAT_HARNESSES:
         return reply.get("text") or ""
     return "".join(
         part.get("text") or ""
@@ -995,7 +1111,7 @@ def _with_result(harness: str, call: dict, first: dict) -> dict:
             {"role": "user", "content": results},
         ]
         return {**call, "stream": True, "messages": messages}
-    if harness == "pi":
+    if harness in CHAT_HARNESSES:
         calls = first["tool_calls"]
         messages = [
             *call["messages"],

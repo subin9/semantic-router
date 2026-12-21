@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import copy
+
 import click
 
 from cli import __version__
 from cli.commands.benchmark import benchmark
 from cli.commands.completion import completion
 from cli.commands.connect import connect
+from cli.commands.connect_chat import (
+    antigravity,
+    copilot_cli,
+    cursor,
+    deepseek_harness,
+    openclaw,
+)
 from cli.commands.connect_pi import pi as connect_pi
 from cli.commands.general import config
 from cli.commands.instance import instance
@@ -31,8 +40,16 @@ __   _| | |_ _|  \/  |     / ___||  _ \
 vLLM Semantic Router - Intelligent routing for vLLM
 """
 
-# connect pi lives in a module of its own, beside the commands it shares
+# connect pi and the other Chat Completions harnesses live in modules of their own,
+# beside the commands they share
 connect.add_command(connect_pi)
+for chat_harness in (openclaw, antigravity, copilot_cli, deepseek_harness, cursor):
+    connect.add_command(chat_harness)
+# each harness's own command name, as an alias
+aliases = (("agy", antigravity), ("copilot", copilot_cli), ("dsh", deepseek_harness))
+for alias, chat_harness in aliases:
+    connect.add_command(copy.copy(chat_harness), alias)
+    connect.commands[alias].hidden = True
 
 REGISTERED_COMMANDS = (
     serve,
